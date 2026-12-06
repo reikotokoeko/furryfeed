@@ -1,5 +1,20 @@
 package com.example.furryfeed.data
 
+/** Какой контент показывать: живые (фурсьюты, фото), нарисованные или всё вместе. */
+enum class ContentMode(val label: String) {
+    ALL("Всё вместе"),
+    LIVE("Живые"),
+    DRAWN("Нарисованные");
+
+    /** Хэштег для соцсетей. */
+    val hashtag: String
+        get() = when (this) {
+            ALL -> "furry"
+            LIVE -> "fursuit"
+            DRAWN -> "furryart"
+        }
+}
+
 /** Одно видео в ленте, уже приведённое к общему виду для любого источника. */
 data class VideoItem(
     /** Уникальный id вида "e621:123", чтобы не пересекаться между источниками. */
@@ -15,13 +30,26 @@ data class VideoItem(
     val rating: String?,
     val tags: List<String>,
     val author: String?,
+    /** Что нужно источнику, чтобы загрузить все видео автора; null, если автора открыть нельзя. */
+    val authorKey: String? = null,
     val caption: String? = null,
     val score: Int = 0,
 )
 
-/** Настройки, которые нужны источникам (аккаунты, токены, сабреддиты). */
+/** Автор, чью страницу открыл пользователь. */
+data class AuthorRef(
+    val source: String,
+    val sourceLabel: String,
+    val key: String,
+    val display: String,
+)
+
+/** Настройки, которые нужны источникам (аккаунты, токены, сабреддиты, каналы). */
 data class SourceConfig(
     val redditSubs: String = "furry",
+    val redditSubsLive: String = "fursuit",
+    val mastodonInstances: String = "mastodon.social",
+    val telegramChannels: String = "",
     val bskyHandle: String = "",
     val bskyPassword: String = "",
     val xToken: String = "",
@@ -30,6 +58,7 @@ data class SourceConfig(
 data class SourceQuery(
     val search: String,
     val adultEnabled: Boolean,
+    val mode: ContentMode,
     val config: SourceConfig,
 )
 
@@ -37,8 +66,14 @@ interface VideoSource {
     val id: String
     val label: String
 
-    /** Сбрасывает курсор постраничной загрузки. */
+    /** Сбрасывает курсор постраничной загрузки общей ленты. */
     fun reset()
 
     suspend fun load(q: SourceQuery): List<VideoItem>
+
+    /** Сбрасывает курсор страницы автора. */
+    fun resetAuthor() {}
+
+    /** Следующая порция видео одного автора. [authorKey] берётся из [VideoItem.authorKey]. */
+    suspend fun loadAuthor(authorKey: String, q: SourceQuery): List<VideoItem> = emptyList()
 }

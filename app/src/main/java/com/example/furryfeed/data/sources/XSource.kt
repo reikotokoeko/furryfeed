@@ -1,5 +1,6 @@
 package com.example.furryfeed.data.sources
 
+import com.example.furryfeed.data.ContentMode
 import com.example.furryfeed.data.HttpError
 import com.example.furryfeed.data.Net
 import com.example.furryfeed.data.SourceQuery
@@ -11,13 +12,13 @@ import com.example.furryfeed.data.fetchBody
 import com.example.furryfeed.data.int
 import com.example.furryfeed.data.obj
 import com.example.furryfeed.data.str
+import com.example.furryfeed.data.urlEncode
 import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
-import java.net.URLEncoder
 
 /**
  * X (Twitter) через официальный API v2. Нужен Bearer-токен твоего приложения
@@ -29,24 +30,54 @@ class XSource(private val http: OkHttpClient = Net.client) : VideoSource {
     override val label = "X"
 
     private var next: String? = null
+    private var authorNext: String? = null
+    private val hashtag = Regex("#[\\p{L}\\p{N}_]+")
 
     override fun reset() {
         next = null
+    }
+
+    override fun resetAuthor() {
+        authorNext = null
     }
 
     override suspend fun load(q: SourceQuery): List<VideoItem> = withContext(Dispatchers.IO) {
         val token = q.config.xToken.trim()
         if (token.isEmpty()) return@withContext emptyList()
 
-        val query = "(#furry OR #furryart OR #furryfandom) has:videos -is:retweet ${q.search}".trim()
+        val tags = when (q.mode) {
+            ContentMode.ALL -> "(#furry OR #furryart OR #furryfandom)"
+            ContentMode.LIVE -> "(#fursuit OR #fursuitfriday)"
+            ContentMode.DRAWN -> "(#furryart OR #furryartist)"
+        }
+        val (items, nextToken) = search(token, "$tags has:videos -is:retweet ${q.search}".trim(), q, next)
+        next = nextToken
+        items
+    }
+
+    override suspend fun loadAuthor(authorKey: String, q: SourceQuery): List<VideoItem> =
+        withContext(Dispatchers.IO) {
+            val token = q.config.xToken.trim()
+            if (token.isEmpty()) return@withContext emptyList()
+            val (items, nextToken) = search(token, "from:$authorKey has:videos -is:retweet", q, authorNext)
+            authorNext = nextToken
+            items
+        }
+
+    private fun search(
+        token: String,
+        query: String,
+        q: SourceQuery,
+        nextToken: String?,
+    ): Pair<List<VideoItem>, String?> {
         val url = buildString {
             append("https://api.twitter.com/2/tweets/search/recent?max_results=50")
-            append("&query=").append(URLEncoder.encode(query, "UTF-8"))
+            append("&query=").append(urlEncode(query))
             append("&expansions=attachments.media_keys,author_id")
             append("&media.fields=type,variants")
             append("&tweet.fields=possibly_sensitive,public_metrics,text")
             append("&user.fields=username")
-            next?.let { append("&next_token=").append(URLEncoder.encode(it, "UTF-8")) }
+            nextToken?.let { append("&next_token=").append(urlEncode(it)) }
         }
 
         val body = try {
@@ -56,13 +87,13 @@ class XSource(private val http: OkHttpClient = Net.client) : VideoSource {
         }
 
         val root = JsonParser.parseString(body).asJsonObject
-        next = root.obj("meta")?.str("next_token")
+        val newNext = root.obj("meta")?.str("next_token")
 
         val includes = root.obj("includes")
         val media = includes?.arr("media")?.map { it.asJsonObject }?.associateBy { it.str("media_key") }.orEmpty()
         val users = includes?.arr("users")?.map { it.asJsonObject }?.associateBy { it.str("id") }.orEmpty()
 
-        root.arr("data")?.mapNotNull { element ->
+        val items = root.arr("data")?.mapNotNull { element ->
             val tweet = element.asJsonObject
             val sensitive = tweet.bool("possibly_sensitive")
             if (sensitive && !q.adultEnabled) return@mapNotNull null
@@ -89,11 +120,14 @@ class XSource(private val http: OkHttpClient = Net.client) : VideoSource {
                 downloadUrl = mp4,
                 postUrl = username?.let { "https://x.com/$it/status/$tweetId" },
                 rating = if (sensitive) "e" else "s",
-                tags = Regex("#[\\p{L}\\p{N}_]+").findAll(text).map { it.value.drop(1) }.take(8).toList(),
+                tags = hashtag.findAll(text).map { it.value.drop(1) }.take(8).toList(),
                 author = username?.let { "@$it" },
+                authorKey = username,
                 caption = text.ifBlank { null },
                 score = tweet.obj("public_metrics")?.int("like_count") ?: 0,
             )
         }.orEmpty()
+
+        return items to newNext
     }
 }

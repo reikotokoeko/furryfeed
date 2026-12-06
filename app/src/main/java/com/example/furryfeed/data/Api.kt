@@ -40,6 +40,7 @@ interface E621Api {
     suspend fun posts(
         @Query("tags") tags: String,
         @Query("limit") limit: Int = 40,
+        @Query("page") page: Int? = null,
     ): PostsResponse
 }
 

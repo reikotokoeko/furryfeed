@@ -2,7 +2,9 @@ package com.example.furryfeed.data
 
 import com.example.furryfeed.data.sources.BlueskySource
 import com.example.furryfeed.data.sources.E621Source
+import com.example.furryfeed.data.sources.MastodonSource
 import com.example.furryfeed.data.sources.RedditSource
+import com.example.furryfeed.data.sources.TelegramSource
 import com.example.furryfeed.data.sources.XSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -15,11 +17,18 @@ class FeedRepository {
     val sources: List<VideoSource> = listOf(
         E621Source(),
         RedditSource(),
+        MastodonSource(),
         BlueskySource(),
+        TelegramSource(),
         XSource(),
     )
 
     fun reset() = sources.forEach { it.reset() }
+
+    fun resetAuthor() = sources.forEach { it.resetAuthor() }
+
+    private fun allowed(item: VideoItem, blacklist: Set<String>): Boolean =
+        !MinorFilter.blocked(item.tags, item.caption) && !MinorFilter.blockedByUser(item, blacklist)
 
     /**
      * Грузит все включённые источники параллельно. Ошибка одного источника не ломает остальные:
@@ -46,15 +55,29 @@ class FeedRepository {
         val errors = mutableListOf<String>()
         for ((source, job) in jobs) {
             job.await().fold(
-                onSuccess = { items ->
-                    lists += items.filterNot {
-                        MinorFilter.blocked(it.tags, it.caption) || MinorFilter.blockedByUser(it, blacklist)
-                    }
-                },
+                onSuccess = { items -> lists += items.filter { allowed(it, blacklist) } },
                 onFailure = { errors += "${source.label}: ${it.message ?: "ошибка"}" },
             )
         }
         LoadResult(interleave(lists), errors)
+    }
+
+    /** Следующая порция видео одного автора из того источника, откуда он пришёл. */
+    suspend fun loadAuthor(
+        author: AuthorRef,
+        q: SourceQuery,
+        blacklist: Set<String>,
+    ): LoadResult {
+        val source = sources.firstOrNull { it.id == author.source }
+            ?: return LoadResult(emptyList(), listOf("Источник ${author.sourceLabel} не найден"))
+        return try {
+            val items = source.loadAuthor(author.key, q).filter { allowed(it, blacklist) }
+            LoadResult(items, emptyList())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            LoadResult(emptyList(), listOf("${source.label}: ${e.message ?: "ошибка"}"))
+        }
     }
 
     /** Чередует видео из разных источников, чтобы лента была смешанной. */

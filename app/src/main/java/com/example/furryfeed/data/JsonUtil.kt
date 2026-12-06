@@ -2,6 +2,7 @@ package com.example.furryfeed.data
 
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
+import java.net.URLEncoder
 
 fun JsonObject.str(name: String): String? =
     get(name)?.takeIf { it.isJsonPrimitive }?.asString
@@ -17,3 +18,23 @@ fun JsonObject.bool(name: String): Boolean =
 
 fun JsonObject.int(name: String): Int =
     get(name)?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
+
+fun urlEncode(value: String): String = URLEncoder.encode(value, "UTF-8")
+
+private val htmlTag = Regex("<[^>]*>")
+private val htmlBreak = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
+
+/** Превращает кусок HTML (подписи Mastodon и Telegram) в обычный текст. */
+fun stripHtml(html: String?): String {
+    if (html == null) return ""
+    return html
+        .replace(htmlBreak, "\n")
+        .replace(htmlTag, "")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#33;", "!")
+        .trim()
+}

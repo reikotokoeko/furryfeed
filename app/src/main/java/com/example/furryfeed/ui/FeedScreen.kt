@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.view.ViewGroup
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -36,8 +37,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -88,6 +91,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.furryfeed.FurColors
 import com.example.furryfeed.R
+import com.example.furryfeed.data.ContentMode
 import com.example.furryfeed.data.Downloader
 import com.example.furryfeed.data.SourceConfig
 import com.example.furryfeed.data.VideoItem
@@ -98,6 +102,8 @@ private fun sourceColor(id: String): Color = when (id) {
     "e621" -> Color(0xFF3B7DDD)
     "reddit" -> Color(0xFFFF5700)
     "bluesky" -> Color(0xFF1185FE)
+    "mastodon" -> Color(0xFF6364FF)
+    "telegram" -> Color(0xFF2AABEE)
     "x" -> Color(0xFF8899A6)
     else -> FurColors.Violet
 }
@@ -176,7 +182,24 @@ fun FeedScreen(vm: FeedViewModel) {
 
     // Ключ по наличию элементов: при подгрузке новых видео эффект не перезапускается,
     // а после обновления ленты запускается заново и включает первое видео
-    LaunchedEffect(pagerState, state.items.isNotEmpty()) {
+    // Кнопка «Назад» закрывает страницу автора и возвращает в общую ленту
+    BackHandler(enabled = state.author != null) { vm.closeAuthor() }
+
+    // При открытии страницы автора листаем в начало
+    LaunchedEffect(state.author?.key, state.author?.source) {
+        if (state.author != null) pagerState.scrollToPage(0)
+    }
+
+    // После закрытия страницы автора возвращаемся к видео, на котором были
+    LaunchedEffect(state.restorePage, state.items.size) {
+        val target = state.restorePage
+        if (target != null && state.items.size > target) {
+            pagerState.scrollToPage(target)
+            vm.clearRestore()
+        }
+    }
+
+    LaunchedEffect(pagerState, state.feedVersion, state.items.isNotEmpty()) {
         snapshotFlow { pagerState.settledPage }.collect { page ->
             val list = currentItems
             val item = list.getOrNull(page)
@@ -236,8 +259,34 @@ fun FeedScreen(vm: FeedViewModel) {
                             if (item.rating == "q" || item.rating == "e") Badge("18+", FurColors.Pink)
                         }
                         Spacer(Modifier.height(8.dp))
-                        item.author?.let {
-                            Text(it, color = FurColors.Cream, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        item.author?.let { name ->
+                            val canOpen = item.authorKey != null && state.author == null
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clickable(enabled = canOpen) {
+                                        vm.openAuthor(item, pagerState.settledPage)
+                                    }
+                                    .padding(vertical = 2.dp),
+                            ) {
+                                if (item.authorKey != null) {
+                                    Icon(
+                                        Icons.Filled.Person,
+                                        contentDescription = null,
+                                        tint = FurColors.Orange,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                }
+                                Text(name, color = FurColors.Cream, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                if (canOpen) {
+                                    Text(
+                                        "  все видео ›",
+                                        color = FurColors.Orange,
+                                        fontSize = 13.sp,
+                                    )
+                                }
+                            }
                         }
                         item.caption?.let {
                             Text(
@@ -329,15 +378,47 @@ fun FeedScreen(vm: FeedViewModel) {
                     Icon(Icons.Filled.Settings, contentDescription = "Настройки", tint = FurColors.Cream)
                 }
             }
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                item {
-                    SourceChip("Все", state.activeFilter == null) { vm.setFilter(null) }
+            val author = state.author
+            if (author != null) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = { vm.closeAuthor() }) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Назад",
+                            tint = FurColors.Cream,
+                        )
+                    }
+                    Column {
+                        Text(author.display, color = FurColors.Cream, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text(
+                            "Все видео автора · ${author.sourceLabel}",
+                            color = FurColors.Orange,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
                 }
-                items(vm.allSources.filter { it.first in state.enabledSources }) { (id, label) ->
-                    SourceChip(label, state.activeFilter == id) { vm.setFilter(id) }
+            } else {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(ContentMode.values().toList()) { m ->
+                        SourceChip(m.label, state.mode == m) { vm.setMode(m) }
+                    }
+                }
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    item {
+                        SourceChip("Все сайты", state.activeFilter == null) { vm.setFilter(null) }
+                    }
+                    items(vm.allSources.filter { it.first in state.enabledSources }) { (id, label) ->
+                        SourceChip(label, state.activeFilter == id) { vm.setFilter(id) }
+                    }
                 }
             }
             if (state.errors.isNotEmpty()) {
@@ -444,6 +525,9 @@ private fun SettingsDialog(
     var search by remember { mutableStateOf(state.search) }
     var blacklist by remember { mutableStateOf(state.blacklist.joinToString(" ")) }
     var redditSubs by remember { mutableStateOf(state.config.redditSubs) }
+    var redditSubsLive by remember { mutableStateOf(state.config.redditSubsLive) }
+    var mastodon by remember { mutableStateOf(state.config.mastodonInstances) }
+    var telegram by remember { mutableStateOf(state.config.telegramChannels) }
     var bskyHandle by remember { mutableStateOf(state.config.bskyHandle) }
     var bskyPass by remember { mutableStateOf(state.config.bskyPassword) }
     var xToken by remember { mutableStateOf(state.config.xToken) }
@@ -476,7 +560,22 @@ private fun SettingsDialog(
                 }
 
                 SectionTitle("Reddit")
-                Field("Сабреддиты через пробел", redditSubs, { redditSubs = it })
+                Field("Сабреддиты с рисунками (через пробел)", redditSubs, { redditSubs = it })
+                Field("Сабреддиты с живыми (через пробел)", redditSubsLive, { redditSubsLive = it })
+
+                SectionTitle("Mastodon")
+                Field("Сайты через пробел", mastodon, { mastodon = it })
+                Text(
+                    "Лента берётся по хэштегу, ключи не нужны. Поиск использует первое слово как хэштег.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+
+                SectionTitle("Telegram")
+                Field("Публичные каналы через пробел", telegram, { telegram = it })
+                Text(
+                    "Без API и аккаунта. Работает только в режиме 18+, потому что Telegram не помечает откровенный контент.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
 
                 SectionTitle("Bluesky")
                 Field("Логин (name.bsky.social)", bskyHandle, { bskyHandle = it })
@@ -517,6 +616,9 @@ private fun SettingsDialog(
                     blacklist,
                     SourceConfig(
                         redditSubs = redditSubs.trim(),
+                        redditSubsLive = redditSubsLive.trim(),
+                        mastodonInstances = mastodon.trim(),
+                        telegramChannels = telegram.trim(),
                         bskyHandle = bskyHandle.trim(),
                         bskyPassword = bskyPass.trim(),
                         xToken = xToken.trim(),

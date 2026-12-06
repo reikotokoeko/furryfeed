@@ -10,6 +10,7 @@ import com.example.furryfeed.data.fetchBody
 import com.example.furryfeed.data.int
 import com.example.furryfeed.data.obj
 import com.example.furryfeed.data.str
+import com.example.furryfeed.data.urlEncode
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
@@ -19,27 +20,32 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
-import java.net.URLEncoder
 
 /**
- * Bluesky: поиск постов с видео по хэштегу. Нужен аккаунт и пароль приложения
+ * Bluesky: поиск постов с видео по хэштегу. Для поиска нужен аккаунт и пароль приложения
  * (Настройки Bluesky → Пароли приложений), основной пароль вводить не нужно.
- * Видео у Bluesky отдаются потоком HLS, поэтому скачать их нельзя.
+ * Страница автора работает без входа. Видео отдаются потоком HLS, поэтому скачать их нельзя.
  */
 class BlueskySource(private val http: OkHttpClient = Net.client) : VideoSource {
     override val id = "bluesky"
     override val label = "Bluesky"
 
     private val host = "https://bsky.social/xrpc"
+    private val publicHost = "https://public.api.bsky.app/xrpc"
     private val adultLabels = setOf("porn", "sexual", "nudity", "graphic-media")
     private val hashtag = Regex("#[\\p{L}\\p{N}_]+")
 
     private var cursor: String? = null
+    private var authorCursor: String? = null
     private var jwt: String? = null
     private var jwtKey: String? = null
 
     override fun reset() {
         cursor = null
+    }
+
+    override fun resetAuthor() {
+        authorCursor = null
     }
 
     private fun login(handle: String, password: String): String {
@@ -71,11 +77,11 @@ class BlueskySource(private val http: OkHttpClient = Net.client) : VideoSource {
         if (handle.isEmpty() || password.isEmpty()) return@withContext emptyList()
 
         val token = login(handle, password)
-        val query = "#furry ${q.search}".trim()
+        val query = "#${q.mode.hashtag} ${q.search}".trim()
         val url = buildString {
             append("$host/app.bsky.feed.searchPosts?limit=50&sort=latest&q=")
-            append(URLEncoder.encode(query, "UTF-8"))
-            cursor?.let { append("&cursor=").append(URLEncoder.encode(it, "UTF-8")) }
+            append(urlEncode(query))
+            cursor?.let { append("&cursor=").append(urlEncode(it)) }
         }
 
         val body = try {
@@ -89,39 +95,60 @@ class BlueskySource(private val http: OkHttpClient = Net.client) : VideoSource {
         val root = JsonParser.parseString(body).asJsonObject
         cursor = root.str("cursor")
 
-        root.arr("posts")?.mapNotNull { element ->
-            val post = element.asJsonObject
-            val embed = post.obj("embed") ?: return@mapNotNull null
-            if (embed.str("\$type") != "app.bsky.embed.video#view") return@mapNotNull null
-            val playlist = embed.str("playlist") ?: return@mapNotNull null
-            val uri = post.str("uri") ?: return@mapNotNull null
+        root.arr("posts")?.mapNotNull { parsePost(it.asJsonObject, q) }.orEmpty()
+    }
 
-            val record = post.obj("record")
-            val text = record?.str("text").orEmpty()
+    override suspend fun loadAuthor(authorKey: String, q: SourceQuery): List<VideoItem> =
+        withContext(Dispatchers.IO) {
+            val url = buildString {
+                append("$publicHost/app.bsky.feed.getAuthorFeed?limit=50&filter=posts_with_video&actor=")
+                append(urlEncode(authorKey))
+                authorCursor?.let { append("&cursor=").append(urlEncode(it)) }
+            }
+            val body = http.fetchBody(Request.Builder().url(url).build())
+            val root = JsonParser.parseString(body).asJsonObject
+            authorCursor = root.str("cursor")
 
-            val labels = buildList {
-                post.arr("labels")?.forEach { add(it.asJsonObject.str("val")) }
-                record?.obj("labels")?.arr("values")?.forEach { add(it.asJsonObject.str("val")) }
-            }.filterNotNull()
-            val adult = labels.any { it in adultLabels }
-            if (adult && !q.adultEnabled) return@mapNotNull null
+            root.arr("feed")?.mapNotNull { entry ->
+                val item = entry.asJsonObject
+                // Репосты чужих видео пропускаем, нужны только посты самого автора
+                if (item.obj("reason") != null) return@mapNotNull null
+                item.obj("post")?.let { parsePost(it, q) }
+            }.orEmpty()
+        }
 
-            val authorHandle = post.obj("author")?.str("handle")
-            val rkey = uri.substringAfterLast('/')
+    private fun parsePost(post: JsonObject, q: SourceQuery): VideoItem? {
+        val embed = post.obj("embed") ?: return null
+        if (embed.str("\$type") != "app.bsky.embed.video#view") return null
+        val playlist = embed.str("playlist") ?: return null
+        val uri = post.str("uri") ?: return null
 
-            VideoItem(
-                id = "bluesky:$uri",
-                source = id,
-                sourceLabel = label,
-                playUrl = playlist,
-                downloadUrl = null,
-                postUrl = authorHandle?.let { "https://bsky.app/profile/$it/post/$rkey" },
-                rating = if (adult) "e" else "s",
-                tags = hashtag.findAll(text).map { it.value.drop(1) }.take(8).toList(),
-                author = authorHandle?.let { "@$it" },
-                caption = text.ifBlank { null },
-                score = post.int("likeCount"),
-            )
-        }.orEmpty()
+        val record = post.obj("record")
+        val text = record?.str("text").orEmpty()
+
+        val labels = buildList {
+            post.arr("labels")?.forEach { add(it.asJsonObject.str("val")) }
+            record?.obj("labels")?.arr("values")?.forEach { add(it.asJsonObject.str("val")) }
+        }.filterNotNull()
+        val adult = labels.any { it in adultLabels }
+        if (adult && !q.adultEnabled) return null
+
+        val authorHandle = post.obj("author")?.str("handle")
+        val rkey = uri.substringAfterLast('/')
+
+        return VideoItem(
+            id = "bluesky:$uri",
+            source = id,
+            sourceLabel = label,
+            playUrl = playlist,
+            downloadUrl = null,
+            postUrl = authorHandle?.let { "https://bsky.app/profile/$it/post/$rkey" },
+            rating = if (adult) "e" else "s",
+            tags = hashtag.findAll(text).map { it.value.drop(1) }.take(8).toList(),
+            author = authorHandle?.let { "@$it" },
+            authorKey = authorHandle,
+            caption = text.ifBlank { null },
+            score = post.int("likeCount"),
+        )
     }
 }
