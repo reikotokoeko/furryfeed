@@ -1,6 +1,7 @@
 package com.example.furryfeed.ui
 
 import android.content.Context
+import androidx.compose.runtime.mutableStateListOf
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -37,6 +38,10 @@ class PlayerPool(context: Context) {
 
     // Какое видео сейчас загружено в каждый из плееров
     private val assigned = arrayOfNulls<String>(size)
+    private val loaded = mutableStateListOf<String?>(null, null, null)
+
+    /** Загружено ли в плеер этой страницы именно это видео (иначе на экране было бы чужое). */
+    fun isLoaded(page: Int, id: String): Boolean = loaded[Math.floorMod(page, size)] == id
 
     private fun slot(page: Int) = Math.floorMod(page, size)
 
@@ -48,6 +53,7 @@ class PlayerPool(context: Context) {
             players[i].stop()
             players[i].clearMediaItems()
             assigned[i] = null
+            loaded[i] = null
         }
     }
 
@@ -64,6 +70,7 @@ class PlayerPool(context: Context) {
             player.setMediaItem(MediaItem.fromUri(item.playUrl))
             player.prepare()
             assigned[i] = item.id
+            loaded[i] = item.id
         }
         if (play && wasLoaded) player.seekTo(0)
         player.playWhenReady = play

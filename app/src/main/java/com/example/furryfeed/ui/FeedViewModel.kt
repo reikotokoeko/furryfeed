@@ -10,6 +10,7 @@ import com.example.furryfeed.data.FeedRepository
 import com.example.furryfeed.data.SourceConfig
 import com.example.furryfeed.data.SourceQuery
 import com.example.furryfeed.data.VideoItem
+import com.google.gson.Gson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
@@ -19,6 +20,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+enum class Tab { FEED, LIKED, FEMBOY }
 
 data class FeedState(
     val items: List<VideoItem> = emptyList(),
@@ -42,8 +45,11 @@ data class FeedState(
     /** Страница, к которой нужно вернуться после закрытия страницы автора. */
     val restorePage: Int? = null,
     val config: SourceConfig = SourceConfig(),
+    val tab: Tab = Tab.FEED,
+    /** Лайкнутые видео целиком, чтобы их можно было смотреть без интернета-поиска. */
+    val liked: List<VideoItem> = emptyList(),
 ) {
-    val adultOnly: Boolean get() = adultUnlocked && adultView
+    val adultOnly: Boolean get() = adultUnlocked && (adultView || tab == Tab.FEMBOY)
 }
 
 private class SavedFeed(val items: List<VideoItem>, val page: Int)
@@ -68,6 +74,7 @@ class FeedViewModel(app: Application) : AndroidViewModel(app) {
     private var generation = 0
     private var loadJob: Job? = null
     private var savedFeed: SavedFeed? = null
+    private var stashedFeed: SavedFeed? = null
     private var viewedPage = 0
 
     private fun initialState(): FeedState {
@@ -87,6 +94,9 @@ class FeedViewModel(app: Application) : AndroidViewModel(app) {
             adultView = unlocked && prefs.getBoolean("adult_view", false),
             blacklist = prefs.getStringSet("blacklist", emptySet()) ?: emptySet(),
             favorites = prefs.getStringSet("favorites", emptySet()) ?: emptySet(),
+            liked = runCatching {
+                prefs.getString("liked_json", null)?.let { Gson().fromJson(it, Array<VideoItem>::class.java).toList() }
+            }.getOrNull().orEmpty(),
             enabledSources = enabled,
             mode = mode,
             config = SourceConfig(
@@ -138,6 +148,12 @@ class FeedViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refresh() {
         loadJob?.cancel()
+        if (_state.value.tab == Tab.LIKED && _state.value.author == null) {
+            generation++
+            _state.update { it.copy(items = it.liked, errors = emptyList(), loading = false, feedVersion = it.feedVersion + 1, restorePage = null) }
+            return
+        }
+        stashedFeed = null
         generation++
         seen.clear()
         repo.reset()
@@ -170,11 +186,13 @@ class FeedViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadMore() {
         if (_state.value.loading) return
+        if (_state.value.tab == Tab.LIKED && _state.value.author == null) return
         _state.update { it.copy(loading = true) }
         val myGeneration = generation
         loadJob = viewModelScope.launch {
             val s = _state.value
-            val query = SourceQuery(s.search, s.adultOnly, s.mode, s.config)
+            val search = if (s.tab == Tab.FEMBOY) "femboy ${s.search}".trim() else s.search
+            val query = SourceQuery(search, s.adultOnly, s.mode, s.config)
             val errors = ArrayList<String>()
 
             var added = 0
@@ -228,7 +246,7 @@ class FeedViewModel(app: Application) : AndroidViewModel(app) {
     fun unlockAdult() {
         prefs.edit().putBoolean("adult", true).putBoolean("adult_view", true).apply()
         savedFeed = null
-        _state.update { it.copy(adultUnlocked = true, adultView = true, author = null) }
+        _state.update { it.copy(adultUnlocked = true, adultView = true, author = null, tab = Tab.FEED) }
         refresh()
     }
 
@@ -236,10 +254,11 @@ class FeedViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleAdultView() {
         val current = _state.value
         if (!current.adultUnlocked) return
-        val next = !current.adultView
+        // На вкладке «Фембой» нажатие на 18+ просто возвращает в общую ленту 18+
+        val next = if (current.tab == Tab.FEMBOY) current.adultView else !current.adultView
         prefs.edit().putBoolean("adult_view", next).apply()
         savedFeed = null
-        _state.update { it.copy(adultView = next, author = null) }
+        _state.update { it.copy(adultView = next, author = null, tab = Tab.FEED) }
         refresh()
     }
 
@@ -300,6 +319,40 @@ class FeedViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Нижние вкладки: лента, лайкнутые, фембой 18+. */
+    fun setTab(target: Tab) {
+        val current = _state.value
+        if (target == current.tab && current.author == null) return
+        if (target == Tab.FEMBOY && !current.adultUnlocked) return
+        loadJob?.cancel()
+        generation++
+        savedFeed = null
+        if (target == Tab.LIKED) {
+            if (current.tab != Tab.LIKED && current.author == null) stashedFeed = SavedFeed(current.items, viewedPage)
+            seen.clear()
+            viewedPage = 0
+            _state.update {
+                it.copy(tab = target, author = null, items = it.liked, errors = emptyList(),
+                    loading = false, restorePage = null, feedVersion = it.feedVersion + 1)
+            }
+            return
+        }
+        val stash = stashedFeed
+        if (current.tab == Tab.LIKED && target == Tab.FEED && stash != null && current.author == null) {
+            stashedFeed = null
+            seen.clear()
+            seen.addAll(stash.items.map { it.id })
+            viewedPage = stash.page
+            _state.update {
+                it.copy(tab = target, items = stash.items, errors = emptyList(), loading = false,
+                    restorePage = stash.page, feedVersion = it.feedVersion + 1)
+            }
+            return
+        }
+        _state.update { it.copy(tab = target, author = null) }
+        refresh()
+    }
+
     fun clearRestore() {
         _state.update { it.copy(restorePage = null) }
     }
@@ -336,15 +389,19 @@ class FeedViewModel(app: Application) : AndroidViewModel(app) {
                 config = config,
                 enabledSources = enabled,
                 author = null,
+                tab = if (it.tab == Tab.LIKED) Tab.FEED else it.tab,
                 activeFilter = it.activeFilter?.takeIf { f -> f in enabled },
             )
         }
         refresh()
     }
 
-    fun toggleFavorite(id: String) {
-        val favs = _state.value.favorites.let { if (id in it) it - id else it + id }
-        prefs.edit().putStringSet("favorites", favs).apply()
-        _state.update { it.copy(favorites = favs) }
+    fun toggleFavorite(item: VideoItem) {
+        val s = _state.value
+        val liking = item.id !in s.favorites
+        val favs = if (liking) s.favorites + item.id else s.favorites - item.id
+        val liked = if (liking) listOf(item) + s.liked.filter { it.id != item.id } else s.liked.filter { it.id != item.id }
+        prefs.edit().putStringSet("favorites", favs).putString("liked_json", Gson().toJson(liked)).apply()
+        _state.update { it.copy(favorites = favs, liked = liked) }
     }
 }

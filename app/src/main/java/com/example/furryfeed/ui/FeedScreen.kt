@@ -103,6 +103,11 @@ import com.example.furryfeed.data.Downloader
 import com.example.furryfeed.data.SourceConfig
 import com.example.furryfeed.data.VideoItem
 import kotlinx.coroutines.flow.collectLatest
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Whatshot
 import kotlin.math.abs
 
 private val ScrimDark = Color(0xF2100C1A)
@@ -130,6 +135,7 @@ fun FeedScreen(vm: FeedViewModel) {
 
     var showSettings by remember { mutableStateOf(false) }
     var showAge by remember { mutableStateOf(false) }
+    var pendingFemboy by remember { mutableStateOf(false) }
     var showErrors by remember { mutableStateOf(false) }
     var errorsHidden by remember { mutableStateOf(false) }
     var pendingDownload by remember { mutableStateOf<VideoItem?>(null) }
@@ -240,7 +246,8 @@ fun FeedScreen(vm: FeedViewModel) {
         if (list.isNotEmpty() && page >= list.size - 5) vm.loadMore()
     }
 
-    Box(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().background(FurColors.Bg)) {
+    Box(Modifier.weight(1f).fillMaxWidth().consumeWindowInsets(WindowInsets.navigationBars)) {
         VerticalPager(
             state = pagerState,
             modifier = Modifier
@@ -263,7 +270,7 @@ fun FeedScreen(vm: FeedViewModel) {
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
-                if (abs(page - pagerState.settledPage) <= 1) {
+                if (abs(page - pagerState.settledPage) <= 1 && pool.isLoaded(page, item.id)) {
                     VideoSurface(pool.forPage(page))
                 }
 
@@ -354,7 +361,7 @@ fun FeedScreen(vm: FeedViewModel) {
                 ) {
                     val fav = item.id in state.favorites
                     RailButton(
-                        onClick = { vm.toggleFavorite(item.id) },
+                        onClick = { vm.toggleFavorite(item) },
                         label = if (item.score > 0) item.score.toString() else null,
                     ) {
                         Icon(
@@ -476,7 +483,7 @@ fun FeedScreen(vm: FeedViewModel) {
                         )
                     }
                 }
-            } else {
+            } else if (state.tab != Tab.LIKED) {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -542,14 +549,21 @@ fun FeedScreen(vm: FeedViewModel) {
                 )
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    if (state.loading) "Ищу видео…" else "Тут пока пусто. Попробуй другой режим, включи другие сайты или обнови.",
+                    if (state.loading) "Ищу видео…" else if (state.tab == Tab.LIKED) "Тут будут видео, которым ты поставил лапку." else "Тут пока пусто. Попробуй другой режим, включи другие сайты или обнови.",
                     color = FurColors.Cream,
                 )
-                if (!state.loading) {
+                if (!state.loading && state.tab != Tab.LIKED) {
                     TextButton(onClick = { vm.refresh() }) { Text("Обновить", color = FurColors.Orange) }
                 }
             }
         }
+    }
+    BottomBar(
+        tab = state.tab,
+        onTab = { t ->
+            if (t == Tab.FEMBOY && !state.adultUnlocked) { pendingFemboy = true; showAge = true } else vm.setTab(t)
+        },
+    )
     }
 
     if (showSettings) {
@@ -567,8 +581,10 @@ fun FeedScreen(vm: FeedViewModel) {
             onConfirm = {
                 showAge = false
                 vm.unlockAdult()
+                if (pendingFemboy) vm.setTab(Tab.FEMBOY)
+                pendingFemboy = false
             },
-            onDismiss = { showAge = false },
+            onDismiss = { showAge = false; pendingFemboy = false },
         )
     }
 
@@ -599,6 +615,34 @@ fun FeedScreen(vm: FeedViewModel) {
 
 /** Видео на TextureView: он не мерцает и не отстаёт, когда страницы листаются. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+private fun BottomBar(tab: Tab, onTab: (Tab) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(Color(0xFF100C1A))
+            .navigationBarsPadding()
+            .padding(vertical = 6.dp),
+    ) {
+        @Composable
+        fun Item(target: Tab, label: String, icon: @Composable (Color) -> Unit) {
+            val color = if (tab == target) FurColors.Orange else FurColors.Cream.copy(alpha = 0.6f)
+            Column(
+                Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable { onTab(target) }.padding(vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                icon(color)
+                Text(label, color = color, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        Item(Tab.FEED, "Лента") { Icon(Icons.Filled.Home, null, tint = it, modifier = Modifier.size(24.dp)) }
+        Item(Tab.LIKED, "Лайкнутые") {
+            Icon(painterResource(R.drawable.ic_paw_filled), null, tint = it, modifier = Modifier.size(24.dp))
+        }
+        Item(Tab.FEMBOY, "Фембой 18+") { Icon(Icons.Filled.Whatshot, null, tint = it, modifier = Modifier.size(24.dp)) }
+    }
+}
+
 @Composable
 private fun VideoSurface(player: ExoPlayer) {
     AndroidView(

@@ -33,6 +33,9 @@ class FeedRepository {
         XSource(),
     )
 
+    // Сайты, которые закрыли доступ: до перезапуска не дёргаем и не показываем как ошибку
+    private val blocked = HashSet<String>()
+
     fun reset() = sources.forEach { it.reset() }
 
     fun resetAuthor() = sources.forEach { it.resetAuthor() }
@@ -50,7 +53,7 @@ class FeedRepository {
         active: Set<String>,
         blacklist: Set<String>,
     ): Flow<SourceChunk> = channelFlow {
-        for (source in sources.filter { it.id in active }) {
+        for (source in sources.filter { it.id in active && it.id !in blocked }) {
             launch {
                 try {
                     val items = source.load(q).filter { allowed(it, blacklist) }
@@ -58,7 +61,13 @@ class FeedRepository {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    send(SourceChunk(emptyList(), "${source.label}: ${friendlyError(e)}"))
+                    if (source.id == "reddit" && e.message?.contains("403") == true) {
+                        // Reddit не пускает без входа: тихо отключаем до перезапуска
+                        blocked.add(source.id)
+                        send(SourceChunk(emptyList(), null))
+                    } else {
+                        send(SourceChunk(emptyList(), "${source.label}: ${friendlyError(e)}"))
+                    }
                 }
             }
         }
