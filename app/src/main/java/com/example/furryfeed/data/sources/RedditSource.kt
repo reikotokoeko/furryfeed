@@ -80,17 +80,19 @@ class RedditSource(private val http: OkHttpClient = Net.client) : VideoSource {
 
     private fun fetchData(path: String): JsonObject? {
         var lastCode = 0
-        for (host in listOf("www.reddit.com", "old.reddit.com")) {
+        for (host in listOf("www.reddit.com", "old.reddit.com", "api.reddit.com")) {
             try {
                 val request = Request.Builder()
                     .url("https://$host$path")
-                    .header("User-Agent", Net.BROWSER_USER_AGENT)
+                    .header("User-Agent", if (host == "api.reddit.com") "android:com.furryfeed.app:v4 (by /u/furryfeed_app)" else Net.BROWSER_USER_AGENT)
                     .header("Accept", "application/json")
                     .build()
                 val body = http.fetchBody(request)
                 return parseJson(body).requireObject().obj("data")
             } catch (e: HttpError) {
                 lastCode = e.code
+            } catch (e: IOException) {
+                if (host == "api.reddit.com") throw e
             }
         }
         throw IOException("Reddit не пустил без входа (ошибка $lastCode)")

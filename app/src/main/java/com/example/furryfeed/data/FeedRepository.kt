@@ -2,6 +2,8 @@ package com.example.furryfeed.data
 
 import com.example.furryfeed.data.sources.BlueskySource
 import com.example.furryfeed.data.sources.E621Source
+import com.example.furryfeed.data.sources.FurbooruSource
+import com.example.furryfeed.data.sources.LemmySource
 import com.example.furryfeed.data.sources.MastodonSource
 import com.example.furryfeed.data.sources.PeerTubeSource
 import com.example.furryfeed.data.sources.RedditSource
@@ -24,6 +26,8 @@ class FeedRepository {
         RedditSource(),
         MastodonSource(),
         PeerTubeSource(),
+        FurbooruSource(),
+        LemmySource(),
         BlueskySource(),
         TelegramSource(),
         XSource(),

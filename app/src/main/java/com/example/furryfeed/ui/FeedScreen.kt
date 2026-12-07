@@ -116,6 +116,8 @@ private fun sourceColor(id: String): Color = when (id) {
     "telegram" -> Color(0xFF2AABEE)
     "x" -> Color(0xFF8899A6)
     "peertube" -> Color(0xFFF1680D)
+    "furbooru" -> Color(0xFF2FB5A5)
+    "lemmy" -> Color(0xFF00BC8C)
     else -> FurColors.Violet
 }
 
@@ -222,6 +224,8 @@ fun FeedScreen(vm: FeedViewModel) {
             vm.onPageSettled(page)
             // Сначала грузится только текущее видео, и лишь когда оно готово, следующее.
             // Так на медленной сети соседи не отбирают скорость у того, что смотрим.
+            // Все остальные плееры на паузу, иначе звук предыдущего видео продолжает играть
+            pool.pauseAll()
             pool.prepare(page, list.getOrNull(page), true)
             if (list.isNotEmpty() && page >= list.size - 5) vm.loadMore()
             pool.awaitReady(page, 12_000)
