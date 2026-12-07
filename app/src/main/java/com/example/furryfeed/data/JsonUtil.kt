@@ -21,6 +21,15 @@ fun JsonObject.int(name: String): Int =
 
 fun urlEncode(value: String): String = URLEncoder.encode(value, "UTF-8")
 
+/** Короткое понятное описание ошибки вместо технических сообщений. */
+fun friendlyError(e: Throwable): String = when (e) {
+    is java.net.UnknownHostException -> "нет связи с сайтом"
+    is java.io.InterruptedIOException -> "сайт долго не отвечает"
+    is HttpError -> "ошибка ${e.code}"
+    is com.google.gson.JsonParseException, is IllegalStateException -> "сайт ответил в неожиданном формате"
+    else -> e.message?.take(100) ?: "ошибка"
+}
+
 private val htmlTag = Regex("<[^>]*>")
 private val htmlBreak = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
 

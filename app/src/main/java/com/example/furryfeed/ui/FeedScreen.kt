@@ -5,11 +5,17 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.view.ViewGroup
+import android.view.LayoutInflater
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -34,21 +40,19 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -68,14 +72,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -84,19 +93,19 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.media3.common.MediaItem
-import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
 import com.example.furryfeed.FurColors
 import com.example.furryfeed.R
 import com.example.furryfeed.data.ContentMode
 import com.example.furryfeed.data.Downloader
 import com.example.furryfeed.data.SourceConfig
 import com.example.furryfeed.data.VideoItem
+import kotlin.math.abs
 
-private val Scrim = Color(0xB314101F)
+private val ScrimDark = Color(0xF2100C1A)
+private val Accent = listOf(FurColors.Orange, FurColors.Pink)
 
 private fun sourceColor(id: String): Color = when (id) {
     "e621" -> Color(0xFF3B7DDD)
@@ -108,29 +117,34 @@ private fun sourceColor(id: String): Color = when (id) {
     else -> FurColors.Violet
 }
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class, androidx.media3.common.util.UnstableApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun FeedScreen(vm: FeedViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var showSettings by remember { mutableStateOf(false) }
-    var pendingDownload by remember { mutableStateOf<VideoItem?>(null) }
 
-    val player = remember {
-        ExoPlayer.Builder(context).build().apply {
-            repeatMode = Player.REPEAT_MODE_ONE
-            playWhenReady = true
-        }
-    }
-    DisposableEffect(Unit) { onDispose { player.release() } }
+    var showSettings by remember { mutableStateOf(false) }
+    var showAge by remember { mutableStateOf(false) }
+    var showErrors by remember { mutableStateOf(false) }
+    var errorsHidden by remember { mutableStateOf(false) }
+    var pendingDownload by remember { mutableStateOf<VideoItem?>(null) }
+    var paused by remember { mutableStateOf(false) }
+    val pausedNow by rememberUpdatedState(paused)
+
+    val pool = remember { PlayerPool(context) }
+    DisposableEffect(Unit) { onDispose { pool.release() } }
+
+    val pagerState = rememberPagerState(pageCount = { state.items.size })
+    val currentItems by rememberUpdatedState(state.items)
 
     // Ставим видео на паузу, когда приложение уходит в фон
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_PAUSE -> player.pause()
-                Lifecycle.Event.ON_RESUME -> player.play()
+                Lifecycle.Event.ON_PAUSE -> pool.pauseAll()
+                Lifecycle.Event.ON_RESUME ->
+                    if (!pausedNow) pool.setPlaying(pagerState.settledPage, true)
                 else -> Unit
             }
         }
@@ -161,7 +175,7 @@ fun FeedScreen(vm: FeedViewModel) {
         if (item.downloadUrl == null) {
             Toast.makeText(
                 context,
-                "Это видео нельзя скачать напрямую, откройте пост кнопкой рядом",
+                "Это видео нельзя скачать напрямую, откройте пост кнопкой ниже",
                 Toast.LENGTH_LONG,
             ).show()
             return
@@ -177,11 +191,6 @@ fun FeedScreen(vm: FeedViewModel) {
         }
     }
 
-    val pagerState = rememberPagerState(pageCount = { state.items.size })
-    val currentItems by rememberUpdatedState(state.items)
-
-    // Ключ по наличию элементов: при подгрузке новых видео эффект не перезапускается,
-    // а после обновления ленты запускается заново и включает первое видео
     // Кнопка «Назад» закрывает страницу автора и возвращает в общую ленту
     BackHandler(enabled = state.author != null) { vm.closeAuthor() }
 
@@ -199,19 +208,30 @@ fun FeedScreen(vm: FeedViewModel) {
         }
     }
 
+    LaunchedEffect(state.errors) { errorsHidden = false }
+    LaunchedEffect(pagerState.settledPage, state.feedVersion) { paused = false }
+
+    // Ключ по версии ленты и наличию элементов: при замене ленты плееры сбрасываются,
+    // а при догрузке новых видео эффект не перезапускается
     LaunchedEffect(pagerState, state.feedVersion, state.items.isNotEmpty()) {
+        pool.reset()
         snapshotFlow { pagerState.settledPage }.collect { page ->
             val list = currentItems
-            val item = list.getOrNull(page)
-            if (item == null) {
-                player.clearMediaItems()
-            } else {
-                player.setMediaItem(MediaItem.fromUri(item.playUrl))
-                player.prepare()
-                player.play()
-            }
+            vm.onPageSettled(page)
+            // Соседние видео грузятся заранее и ждут на паузе, текущее запускается
+            pool.prepare(page - 1, list.getOrNull(page - 1), false)
+            pool.prepare(page + 1, list.getOrNull(page + 1), false)
+            pool.prepare(page, list.getOrNull(page), true)
             if (list.isNotEmpty() && page >= list.size - 5) vm.loadMore()
         }
+    }
+
+    // Когда догрузились новые видео, готовим следующее, если его раньше не было
+    LaunchedEffect(state.items.size) {
+        val page = pagerState.settledPage
+        val list = currentItems
+        pool.prepare(page + 1, list.getOrNull(page + 1), false)
+        if (list.isNotEmpty() && page >= list.size - 5) vm.loadMore()
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -220,132 +240,141 @@ fun FeedScreen(vm: FeedViewModel) {
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(Unit) {
-                    detectTapGestures(onTap = { player.playWhenReady = !player.playWhenReady })
+                    detectTapGestures(onTap = {
+                        paused = !paused
+                        pool.setPlaying(pagerState.settledPage, !paused)
+                    })
                 },
         ) { page ->
             val item = state.items.getOrNull(page) ?: return@VerticalPager
             Box(Modifier.fillMaxSize()) {
-                if (page == pagerState.settledPage) {
-                    AndroidView(
+                // Превью видно сразу, пока само видео ещё грузится
+                item.thumbUrl?.let { thumb ->
+                    AsyncImage(
+                        model = thumb,
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize(),
-                        factory = { ctx ->
-                            PlayerView(ctx).apply {
-                                layoutParams = ViewGroup.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                )
-                                useController = false
-                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                this.player = player
-                            }
-                        },
                     )
                 }
+                if (abs(page - pagerState.settledPage) <= 1) {
+                    VideoSurface(pool.forPage(page))
+                }
 
-                Box(
+                // Подпись снизу на мягком градиенте
+                Column(
                     Modifier
-                        .align(Alignment.BottomCenter)
+                        .align(Alignment.BottomStart)
                         .fillMaxWidth()
-                        .background(Scrim)
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, ScrimDark)))
                         .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .padding(start = 16.dp, end = 80.dp, top = 56.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Column(Modifier.padding(end = 72.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Badge(item.sourceLabel, sourceColor(item.source))
+                        if (item.rating == "q" || item.rating == "e") Badge("18+", FurColors.Pink)
+                    }
+
+                    item.author?.let { name ->
+                        val canOpen = item.authorKey != null && state.author == null
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable(enabled = canOpen) {
+                                    vm.openAuthor(item, pagerState.settledPage)
+                                },
                         ) {
-                            Badge(item.sourceLabel, sourceColor(item.source))
-                            if (item.rating == "q" || item.rating == "e") Badge("18+", FurColors.Pink)
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        item.author?.let { name ->
-                            val canOpen = item.authorKey != null && state.author == null
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .clickable(enabled = canOpen) {
-                                        vm.openAuthor(item, pagerState.settledPage)
-                                    }
-                                    .padding(vertical = 2.dp),
-                            ) {
-                                if (item.authorKey != null) {
-                                    Icon(
-                                        Icons.Filled.Person,
-                                        contentDescription = null,
-                                        tint = FurColors.Orange,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(Modifier.width(4.dp))
-                                }
-                                Text(name, color = FurColors.Cream, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                                if (canOpen) {
-                                    Text(
-                                        "  все видео ›",
-                                        color = FurColors.Orange,
-                                        fontSize = 13.sp,
-                                    )
-                                }
-                            }
-                        }
-                        item.caption?.let {
+                            Avatar(name, 30.dp)
+                            Spacer(Modifier.width(8.dp))
                             Text(
-                                it,
-                                color = FurColors.Cream.copy(alpha = 0.85f),
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (item.tags.isNotEmpty()) {
-                            Text(
-                                item.tags.joinToString(" ") { "#$it" },
-                                color = FurColors.Orange,
-                                style = MaterialTheme.typography.bodySmall,
+                                name,
+                                color = FurColors.Cream,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
+                            if (canOpen) {
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "все видео ›",
+                                    color = FurColors.Orange,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color(0x33FF8A3D))
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
                         }
+                    }
+
+                    item.caption?.let {
+                        Text(
+                            it,
+                            color = FurColors.Cream.copy(alpha = 0.9f),
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (item.tags.isNotEmpty()) {
+                        Text(
+                            item.tags.joinToString(" ") { "#$it" },
+                            color = FurColors.Orange,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
 
+                // Кнопки справа в стеклянных кружках
                 Column(
                     Modifier
                         .align(Alignment.BottomEnd)
                         .navigationBarsPadding()
-                        .padding(end = 8.dp, bottom = 12.dp),
+                        .padding(end = 12.dp, bottom = 24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     val fav = item.id in state.favorites
-                    IconButton(onClick = { vm.toggleFavorite(item.id) }) {
+                    RailButton(
+                        onClick = { vm.toggleFavorite(item.id) },
+                        label = if (item.score > 0) item.score.toString() else null,
+                    ) {
                         Icon(
                             painterResource(if (fav) R.drawable.ic_paw_filled else R.drawable.ic_paw),
                             contentDescription = "Лапка",
                             tint = if (fav) FurColors.Pink else FurColors.Cream,
-                            modifier = Modifier.size(32.dp),
+                            modifier = Modifier.size(26.dp),
                         )
                     }
-                    if (item.score > 0) {
-                        Text(item.score.toString(), color = FurColors.Cream, fontSize = 12.sp)
-                    }
-                    IconButton(onClick = { onDownload(item) }) {
+                    RailButton(onClick = { onDownload(item) }) {
                         Icon(
                             Icons.Filled.Download,
                             contentDescription = "Скачать",
                             tint = if (item.downloadUrl != null) FurColors.Orange else FurColors.Cream.copy(alpha = 0.4f),
-                            modifier = Modifier.size(30.dp),
+                            modifier = Modifier.size(26.dp),
                         )
                     }
                     item.postUrl?.let { link ->
-                        IconButton(onClick = {
+                        RailButton(onClick = {
                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
                         }) {
                             Icon(
                                 Icons.AutoMirrored.Filled.OpenInNew,
                                 contentDescription = "Открыть пост",
                                 tint = FurColors.Cream,
-                                modifier = Modifier.size(28.dp),
+                                modifier = Modifier.size(24.dp),
                             )
                         }
                     }
@@ -353,35 +382,69 @@ fun FeedScreen(vm: FeedViewModel) {
             }
         }
 
-        // Верхняя панель: логотип, настройки и чипы источников
+        if (paused && state.items.isNotEmpty()) {
+            Box(
+                Modifier
+                    .align(Alignment.Center)
+                    .size(76.dp)
+                    .clip(CircleShape)
+                    .background(Color(0x66000000)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Filled.PlayArrow,
+                    contentDescription = "Продолжить",
+                    tint = Color.White,
+                    modifier = Modifier.size(44.dp),
+                )
+            }
+        }
+
+        // Верхняя панель на градиенте: логотип, вкладка 18+, настройки и фильтры
         Column(
             Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .background(Color(0x6614101F))
+                .background(
+                    Brush.verticalGradient(listOf(ScrimDark, Color(0x99100C1A), Color.Transparent))
+                )
                 .statusBarsPadding()
+                .padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    painterResource(R.drawable.ic_paw_filled),
-                    contentDescription = null,
-                    tint = FurColors.Orange,
-                    modifier = Modifier.size(26.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text("FurryFeed", color = FurColors.Orange, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                Box(
+                    Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(Brush.linearGradient(Accent)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painterResource(R.drawable.ic_paw_filled),
+                        contentDescription = null,
+                        tint = FurColors.Bg,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Text("FurryFeed", color = FurColors.Cream, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp)
                 Spacer(Modifier.weight(1f))
+                Pill("18+", state.adultOnly, listOf(FurColors.Pink, FurColors.Violet)) {
+                    if (!state.adultUnlocked) showAge = true else vm.toggleAdultView()
+                }
                 IconButton(onClick = { showSettings = true }) {
                     Icon(Icons.Filled.Settings, contentDescription = "Настройки", tint = FurColors.Cream)
                 }
             }
+
             val author = state.author
             if (author != null) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(onClick = { vm.closeAuthor() }) {
@@ -392,69 +455,93 @@ fun FeedScreen(vm: FeedViewModel) {
                         )
                     }
                     Column {
-                        Text(author.display, color = FurColors.Cream, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text(
+                            author.display,
+                            color = FurColors.Cream,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         Text(
                             "Все видео автора · ${author.sourceLabel}",
                             color = FurColors.Orange,
-                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 12.sp,
                         )
                     }
                 }
             } else {
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(ContentMode.values().toList()) { m ->
-                        SourceChip(m.label, state.mode == m) { vm.setMode(m) }
+                        Pill(m.label, state.mode == m) { vm.setMode(m) }
                     }
                 }
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     item {
-                        SourceChip("Все сайты", state.activeFilter == null) { vm.setFilter(null) }
+                        Pill("Все сайты", state.activeFilter == null) { vm.setFilter(null) }
                     }
                     items(vm.allSources.filter { it.first in state.enabledSources }) { (id, label) ->
-                        SourceChip(label, state.activeFilter == id) { vm.setFilter(id) }
+                        Pill(label, state.activeFilter == id, dot = sourceColor(id)) { vm.setFilter(id) }
                     }
                 }
             }
-            if (state.errors.isNotEmpty()) {
+
+            if (state.errors.isNotEmpty() && !errorsHidden) {
                 Text(
-                    state.errors.joinToString("\n"),
+                    "Не ответили: ${state.errors.size} · подробнее",
                     color = FurColors.Pink,
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 4,
+                    fontSize = 12.sp,
                     modifier = Modifier
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
-                        .background(Scrim, RoundedCornerShape(8.dp))
-                        .padding(8.dp),
+                        .padding(start = 16.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0x33FF5C93))
+                        .clickable { showErrors = true }
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
                 )
             }
         }
 
-        if (state.loading && state.items.isEmpty()) {
-            CircularProgressIndicator(Modifier.align(Alignment.Center), color = FurColors.Orange)
-        }
-        if (!state.loading && state.items.isEmpty()) {
+        if (state.items.isEmpty()) {
             Column(
                 Modifier.align(Alignment.Center).padding(32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
+                val transition = rememberInfiniteTransition(label = "paw")
+                val pulse by transition.animateFloat(
+                    initialValue = 0.85f,
+                    targetValue = 1.1f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(700, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Reverse,
+                    ),
+                    label = "pulse",
+                )
+                val scale = if (state.loading) pulse else 1f
                 Icon(
-                    painterResource(R.drawable.ic_paw),
+                    painterResource(R.drawable.ic_paw_filled),
                     contentDescription = null,
-                    tint = FurColors.Violet,
-                    modifier = Modifier.size(56.dp),
+                    tint = if (state.loading) FurColors.Orange else FurColors.Violet,
+                    modifier = Modifier
+                        .size(64.dp)
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                        },
                 )
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    "Тут пока пусто. Измени теги, включи другие источники или попробуй ещё раз.",
+                    if (state.loading) "Ищу видео…" else "Тут пока пусто. Попробуй другой режим, включи другие сайты или обнови.",
                     color = FurColors.Cream,
                 )
-                TextButton(onClick = { vm.refresh() }) { Text("Обновить", color = FurColors.Orange) }
+                if (!state.loading) {
+                    TextButton(onClick = { vm.refresh() }) { Text("Обновить", color = FurColors.Orange) }
+                }
             }
         }
     }
@@ -467,6 +554,88 @@ fun FeedScreen(vm: FeedViewModel) {
             onDismiss = { showSettings = false },
         )
     }
+
+    if (showAge) {
+        AgeDialog(
+            onConfirm = {
+                showAge = false
+                vm.unlockAdult()
+            },
+            onDismiss = { showAge = false },
+        )
+    }
+
+    if (showErrors) {
+        AlertDialog(
+            onDismissRequest = { showErrors = false; errorsHidden = true },
+            containerColor = FurColors.Surface,
+            titleContentColor = FurColors.Cream,
+            textContentColor = FurColors.Cream,
+            title = { Text("Не ответили") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    state.errors.forEach { Text(it, fontSize = 14.sp) }
+                    Text(
+                        "Остальные сайты работают. Эти можно отключить в настройках.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showErrors = false; errorsHidden = true }) {
+                    Text("Понятно", color = FurColors.Orange)
+                }
+            },
+        )
+    }
+}
+
+/** Видео на TextureView: он не мерцает и не отстаёт, когда страницы листаются. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+private fun VideoSurface(player: ExoPlayer) {
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { ctx ->
+            (LayoutInflater.from(ctx).inflate(R.layout.player_view_texture, null, false) as PlayerView)
+                .also { it.player = player }
+        },
+        update = { it.player = player },
+        onRelease = { it.player = null },
+    )
+}
+
+@Composable
+private fun Pill(
+    text: String,
+    selected: Boolean,
+    gradient: List<Color> = Accent,
+    dot: Color? = null,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(50))
+            .background(
+                if (selected) Brush.horizontalGradient(gradient)
+                else Brush.horizontalGradient(listOf(Color(0x33FFFFFF), Color(0x33FFFFFF)))
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (dot != null) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(
+            text,
+            color = if (selected) FurColors.Bg else FurColors.Cream,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+    }
 }
 
 @Composable
@@ -477,25 +646,43 @@ private fun Badge(text: String, color: Color) {
         fontSize = 11.sp,
         fontWeight = FontWeight.Bold,
         modifier = Modifier
-            .background(color, RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(6.dp))
+            .background(color)
             .padding(horizontal = 8.dp, vertical = 2.dp),
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SourceChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    FilterChip(
-        selected = selected,
-        onClick = onClick,
-        label = { Text(label) },
-        colors = FilterChipDefaults.filterChipColors(
-            containerColor = Scrim,
-            labelColor = FurColors.Cream,
-            selectedContainerColor = FurColors.Orange,
-            selectedLabelColor = FurColors.Bg,
-        ),
-    )
+private fun Avatar(name: String, size: Dp) {
+    val initial = name.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "?"
+    Box(
+        Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(Brush.linearGradient(listOf(FurColors.Violet, FurColors.Pink))),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(initial, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+    }
+}
+
+@Composable
+private fun RailButton(onClick: () -> Unit, label: String? = null, content: @Composable () -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(Color(0x66000000))
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            content()
+        }
+        if (label != null) {
+            Text(label, color = FurColors.Cream, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+        }
+    }
 }
 
 @Composable
@@ -516,10 +703,48 @@ private fun Field(label: String, value: String, onChange: (String) -> Unit, pass
 }
 
 @Composable
+private fun AgeDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    var confirmed by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = FurColors.Surface,
+        titleContentColor = FurColors.Cream,
+        textContentColor = FurColors.Cream,
+        title = { Text("Вкладка 18+") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Во вкладке 18+ показывается только откровенный контент, обычного там нет. " +
+                        "Переключаться можно кнопкой 18+ вверху.",
+                    fontSize = 14.sp,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.clickable { confirmed = !confirmed },
+                ) {
+                    Checkbox(
+                        checked = confirmed,
+                        onCheckedChange = { confirmed = it },
+                        colors = CheckboxDefaults.colors(checkedColor = FurColors.Orange),
+                    )
+                    Text("Мне есть 18 лет")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = confirmed, onClick = onConfirm) {
+                Text("Открыть 18+", color = if (confirmed) FurColors.Orange else FurColors.Cream)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+    )
+}
+
+@Composable
 private fun SettingsDialog(
     state: FeedState,
     allSources: List<Pair<String, String>>,
-    onApply: (String, String, SourceConfig, Set<String>, Boolean) -> Unit,
+    onApply: (String, String, SourceConfig, Set<String>) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var search by remember { mutableStateOf(state.search) }
@@ -532,9 +757,6 @@ private fun SettingsDialog(
     var bskyPass by remember { mutableStateOf(state.config.bskyPassword) }
     var xToken by remember { mutableStateOf(state.config.xToken) }
     var enabled by remember { mutableStateOf(state.enabledSources) }
-    var adult by remember { mutableStateOf(state.adultEnabled) }
-    var askAge by remember { mutableStateOf(false) }
-    var ageConfirmed by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -573,7 +795,7 @@ private fun SettingsDialog(
                 SectionTitle("Telegram")
                 Field("Публичные каналы через пробел", telegram, { telegram = it })
                 Text(
-                    "Без API и аккаунта. Работает только в режиме 18+, потому что Telegram не помечает откровенный контент.",
+                    "Без API и аккаунта. Работает только на вкладке 18+, потому что Telegram не помечает откровенный контент.",
                     style = MaterialTheme.typography.bodySmall,
                 )
 
@@ -595,14 +817,6 @@ private fun SettingsDialog(
                 SectionTitle("Лента")
                 Field("Теги для поиска (через пробел)", search, { search = it })
                 Field("Чёрный список", blacklist, { blacklist = it })
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Режим 18+", Modifier.weight(1f))
-                    Switch(
-                        checked = adult,
-                        onCheckedChange = { if (it) askAge = true else adult = false },
-                        colors = SwitchDefaults.colors(checkedTrackColor = FurColors.Pink),
-                    )
-                }
                 Text(
                     "Материалы с несовершеннолетними персонажами блокируются всегда.",
                     style = MaterialTheme.typography.bodySmall,
@@ -624,41 +838,10 @@ private fun SettingsDialog(
                         xToken = xToken.trim(),
                     ),
                     enabled,
-                    adult,
                 )
                 onDismiss()
             }) { Text("Применить", color = FurColors.Orange) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
     )
-
-    if (askAge) {
-        AlertDialog(
-            onDismissRequest = { askAge = false },
-            containerColor = FurColors.Surface,
-            titleContentColor = FurColors.Cream,
-            textContentColor = FurColors.Cream,
-            title = { Text("Подтверждение возраста") },
-            text = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.clickable { ageConfirmed = !ageConfirmed },
-                ) {
-                    Checkbox(
-                        checked = ageConfirmed,
-                        onCheckedChange = { ageConfirmed = it },
-                        colors = CheckboxDefaults.colors(checkedColor = FurColors.Orange),
-                    )
-                    Text("Мне есть 18 лет, и я хочу видеть контент 18+")
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = ageConfirmed,
-                    onClick = { adult = true; askAge = false },
-                ) { Text("Включить", color = if (ageConfirmed) FurColors.Orange else FurColors.Cream) }
-            },
-            dismissButton = { TextButton(onClick = { askAge = false }) { Text("Отмена") } },
-        )
-    }
 }

@@ -10,6 +10,7 @@ import com.example.furryfeed.data.FeedRepository
 import com.example.furryfeed.data.SourceConfig
 import com.example.furryfeed.data.SourceQuery
 import com.example.furryfeed.data.VideoItem
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,7 +22,10 @@ data class FeedState(
     val loading: Boolean = false,
     val errors: List<String> = emptyList(),
     val search: String = "",
-    val adultEnabled: Boolean = false,
+    /** Пользователь подтвердил возраст, вкладка 18+ доступна. */
+    val adultUnlocked: Boolean = false,
+    /** Выбрана вкладка 18+: показываем только откровенное и ничего безопасного. */
+    val adultView: Boolean = false,
     val blacklist: Set<String> = emptySet(),
     val favorites: Set<String> = emptySet(),
     val enabledSources: Set<String> = emptySet(),
@@ -35,7 +39,9 @@ data class FeedState(
     /** Страница, к которой нужно вернуться после закрытия страницы автора. */
     val restorePage: Int? = null,
     val config: SourceConfig = SourceConfig(),
-)
+) {
+    val adultOnly: Boolean get() = adultUnlocked && adultView
+}
 
 private class SavedFeed(val items: List<VideoItem>, val page: Int)
 
@@ -52,7 +58,9 @@ class FeedViewModel(app: Application) : AndroidViewModel(app) {
 
     private val seen = HashSet<String>()
     private var generation = 0
+    private var loadJob: Job? = null
     private var savedFeed: SavedFeed? = null
+    private var viewedPage = 0
 
     private fun initialState(): FeedState {
         val allIds = repo.sources.map { it.id }.toSet()
@@ -64,9 +72,11 @@ class FeedViewModel(app: Application) : AndroidViewModel(app) {
 
         val mode = runCatching { ContentMode.valueOf(prefs.getString("mode", "ALL") ?: "ALL") }
             .getOrDefault(ContentMode.ALL)
+        val unlocked = prefs.getBoolean("adult", false)
 
         return FeedState(
-            adultEnabled = prefs.getBoolean("adult", false),
+            adultUnlocked = unlocked,
+            adultView = unlocked && prefs.getBoolean("adult_view", false),
             blacklist = prefs.getStringSet("blacklist", emptySet()) ?: emptySet(),
             favorites = prefs.getStringSet("favorites", emptySet()) ?: emptySet(),
             enabledSources = enabled,
@@ -87,34 +97,74 @@ class FeedViewModel(app: Application) : AndroidViewModel(app) {
         refresh()
     }
 
+    fun onPageSettled(page: Int) {
+        viewedPage = page
+    }
+
     fun refresh() {
+        loadJob?.cancel()
         generation++
         seen.clear()
         repo.reset()
+        viewedPage = 0
         _state.update {
             it.copy(items = emptyList(), errors = emptyList(), loading = false, feedVersion = it.feedVersion + 1)
         }
         loadMore()
     }
 
+    /** Чередует две очереди, чтобы видео из разных источников шли вперемешку. */
+    private fun interleave(a: List<VideoItem>, b: List<VideoItem>): List<VideoItem> {
+        val out = ArrayList<VideoItem>(a.size + b.size)
+        val longest = maxOf(a.size, b.size)
+        for (i in 0 until longest) {
+            a.getOrNull(i)?.let { out.add(it) }
+            b.getOrNull(i)?.let { out.add(it) }
+        }
+        return out
+    }
+
+    /**
+     * Добавляет новые видео в хвост ленты. Всё, что уже на экране или совсем рядом,
+     * остаётся на месте, поэтому текущее видео не дёргается.
+     */
+    private fun mergeIntoTail(existing: List<VideoItem>, fresh: List<VideoItem>): List<VideoItem> {
+        val cut = minOf(existing.size, viewedPage + 3)
+        return existing.subList(0, cut) + interleave(existing.subList(cut, existing.size), fresh)
+    }
+
     fun loadMore() {
         if (_state.value.loading) return
         _state.update { it.copy(loading = true) }
         val myGeneration = generation
-        viewModelScope.launch {
+        loadJob = viewModelScope.launch {
             val s = _state.value
-            val query = SourceQuery(s.search, s.adultEnabled, s.mode, s.config)
+            val query = SourceQuery(s.search, s.adultOnly, s.mode, s.config)
+            val errors = ArrayList<String>()
+
+            fun accept(items: List<VideoItem>) {
+                if (myGeneration != generation) return
+                val fresh = items.filter { seen.add(it.id) }
+                if (fresh.isNotEmpty()) {
+                    _state.update { it.copy(items = mergeIntoTail(it.items, fresh)) }
+                }
+            }
+
             val author = s.author
-            val result = if (author != null) {
-                repo.loadAuthor(author, query, s.blacklist)
+            if (author != null) {
+                val result = repo.loadAuthor(author, query, s.blacklist)
+                errors.addAll(result.errors)
+                accept(result.items)
             } else {
                 val active = s.activeFilter?.let { setOf(it) } ?: s.enabledSources
-                repo.load(query, active, s.blacklist)
+                repo.loadStream(query, active, s.blacklist).collect { chunk ->
+                    chunk.error?.let { errors.add(it) }
+                    accept(chunk.items)
+                }
             }
-            // Если за время загрузки лента была сброшена, старый результат выбрасываем
-            if (myGeneration != generation) return@launch
-            val fresh = result.items.filter { seen.add(it.id) }
-            _state.update { it.copy(items = it.items + fresh, errors = result.errors, loading = false) }
+            if (myGeneration == generation) {
+                _state.update { it.copy(errors = errors, loading = false) }
+            }
         }
     }
 
@@ -130,16 +180,37 @@ class FeedViewModel(app: Application) : AndroidViewModel(app) {
         refresh()
     }
 
+    /** Подтверждение возраста: открывает вкладку 18+ и сразу переключает на неё. */
+    fun unlockAdult() {
+        prefs.edit().putBoolean("adult", true).putBoolean("adult_view", true).apply()
+        savedFeed = null
+        _state.update { it.copy(adultUnlocked = true, adultView = true, author = null) }
+        refresh()
+    }
+
+    /** Переключает между обычной лентой и лентой 18+. Они никогда не смешиваются. */
+    fun toggleAdultView() {
+        val current = _state.value
+        if (!current.adultUnlocked) return
+        val next = !current.adultView
+        prefs.edit().putBoolean("adult_view", next).apply()
+        savedFeed = null
+        _state.update { it.copy(adultView = next, author = null) }
+        refresh()
+    }
+
     /** Открывает страницу автора с его видео. [currentPage] нужен, чтобы потом вернуться на то же место. */
     fun openAuthor(item: VideoItem, currentPage: Int) {
         val key = item.authorKey ?: return
         val current = _state.value
         if (current.author != null) return
 
+        loadJob?.cancel()
         savedFeed = SavedFeed(current.items, currentPage)
         generation++
         seen.clear()
         repo.resetAuthor()
+        viewedPage = 0
         val ref = AuthorRef(
             source = item.source,
             sourceLabel = item.sourceLabel,
@@ -161,6 +232,7 @@ class FeedViewModel(app: Application) : AndroidViewModel(app) {
 
     fun closeAuthor() {
         if (_state.value.author == null) return
+        loadJob?.cancel()
         val saved = savedFeed
         savedFeed = null
         generation++
@@ -171,6 +243,7 @@ class FeedViewModel(app: Application) : AndroidViewModel(app) {
         }
         seen.clear()
         seen.addAll(saved.items.map { it.id })
+        viewedPage = saved.page
         _state.update {
             it.copy(
                 author = null,
@@ -193,7 +266,6 @@ class FeedViewModel(app: Application) : AndroidViewModel(app) {
         blacklistRaw: String,
         config: SourceConfig,
         enabled: Set<String>,
-        adult: Boolean,
     ) {
         val blacklist = blacklistRaw.split(" ", ",", "\n")
             .map { it.trim().lowercase() }
@@ -201,7 +273,6 @@ class FeedViewModel(app: Application) : AndroidViewModel(app) {
             .toSet()
 
         prefs.edit()
-            .putBoolean("adult", adult)
             .putStringSet("blacklist", blacklist)
             .putStringSet("sources", enabled)
             .putString("reddit_subs", config.redditSubs)
@@ -220,7 +291,6 @@ class FeedViewModel(app: Application) : AndroidViewModel(app) {
                 blacklist = blacklist,
                 config = config,
                 enabledSources = enabled,
-                adultEnabled = adult,
                 author = null,
                 activeFilter = it.activeFilter?.takeIf { f -> f in enabled },
             )

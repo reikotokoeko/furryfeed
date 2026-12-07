@@ -131,7 +131,7 @@ class BlueskySource(private val http: OkHttpClient = Net.client) : VideoSource {
             record?.obj("labels")?.arr("values")?.forEach { add(it.asJsonObject.str("val")) }
         }.filterNotNull()
         val adult = labels.any { it in adultLabels }
-        if (adult && !q.adultEnabled) return null
+        if (adult != q.adultOnly) return null
 
         val authorHandle = post.obj("author")?.str("handle")
         val rkey = uri.substringAfterLast('/')
@@ -149,6 +149,7 @@ class BlueskySource(private val http: OkHttpClient = Net.client) : VideoSource {
             authorKey = authorHandle,
             caption = text.ifBlank { null },
             score = post.int("likeCount"),
+            thumbUrl = embed.str("thumbnail"),
         )
     }
 }

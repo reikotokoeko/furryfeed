@@ -34,6 +34,8 @@ data class VideoItem(
     val authorKey: String? = null,
     val caption: String? = null,
     val score: Int = 0,
+    /** Картинка-превью: показывается мгновенно, пока видео ещё грузится. */
+    val thumbUrl: String? = null,
 )
 
 /** Автор, чью страницу открыл пользователь. */
@@ -57,7 +59,8 @@ data class SourceConfig(
 
 data class SourceQuery(
     val search: String,
-    val adultEnabled: Boolean,
+    /** true: показываем только 18+, false: только безопасное. Смеси нет. */
+    val adultOnly: Boolean,
     val mode: ContentMode,
     val config: SourceConfig,
 )

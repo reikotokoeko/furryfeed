@@ -22,8 +22,9 @@ import okhttp3.Request
 import java.io.IOException
 
 /**
- * Публичный JSON Reddit. Reddit иногда отвечает 403 на запросы без авторизации,
- * тогда источник покажет ошибку, а остальные продолжат работать.
+ * Публичный JSON Reddit. Reddit часто отвечает 403 на запросы без входа,
+ * поэтому пробуем обычный и старый адреса с браузерным User-Agent.
+ * Если оба закрыты, источник покажет ошибку, а остальные продолжат работать.
  */
 class RedditSource(private val http: OkHttpClient = Net.client) : VideoSource {
     override val id = "reddit"
@@ -55,14 +56,13 @@ class RedditSource(private val http: OkHttpClient = Net.client) : VideoSource {
         if (subs.isEmpty()) return@withContext emptyList()
 
         val afterParam = after?.let { "&after=${urlEncode(it)}" }.orEmpty()
-        val url = if (q.search.isBlank()) {
-            "https://www.reddit.com/r/$subs/hot.json?limit=50&raw_json=1$afterParam"
+        val path = if (q.search.isBlank()) {
+            "/r/$subs/hot.json?limit=50&raw_json=1$afterParam"
         } else {
-            "https://www.reddit.com/r/$subs/search.json?q=${urlEncode(q.search)}" +
-                "&restrict_sr=1&sort=new&limit=50&raw_json=1$afterParam"
+            "/r/$subs/search.json?q=${urlEncode(q.search)}&restrict_sr=1&sort=new&limit=50&raw_json=1$afterParam"
         }
 
-        val data = fetchData(url) ?: return@withContext emptyList()
+        val data = fetchData(path) ?: return@withContext emptyList()
         after = data.str("after")
         parse(data, q)
     }
@@ -70,27 +70,35 @@ class RedditSource(private val http: OkHttpClient = Net.client) : VideoSource {
     override suspend fun loadAuthor(authorKey: String, q: SourceQuery): List<VideoItem> =
         withContext(Dispatchers.IO) {
             val afterParam = authorAfter?.let { "&after=${urlEncode(it)}" }.orEmpty()
-            val url = "https://www.reddit.com/user/${urlEncode(authorKey)}/submitted.json" +
-                "?limit=50&sort=new&raw_json=1$afterParam"
-            val data = fetchData(url) ?: return@withContext emptyList()
+            val path = "/user/${urlEncode(authorKey)}/submitted.json?limit=50&sort=new&raw_json=1$afterParam"
+            val data = fetchData(path) ?: return@withContext emptyList()
             authorAfter = data.str("after")
             parse(data, q)
         }
 
-    private fun fetchData(url: String): JsonObject? {
-        val body = try {
-            http.fetchBody(Request.Builder().url(url).build())
-        } catch (e: HttpError) {
-            throw IOException("HTTP ${e.code} (Reddit может требовать авторизацию)")
+    private fun fetchData(path: String): JsonObject? {
+        var lastCode = 0
+        for (host in listOf("www.reddit.com", "old.reddit.com")) {
+            try {
+                val request = Request.Builder()
+                    .url("https://$host$path")
+                    .header("User-Agent", Net.BROWSER_USER_AGENT)
+                    .header("Accept", "application/json")
+                    .build()
+                val body = http.fetchBody(request)
+                return JsonParser.parseString(body).asJsonObject.obj("data")
+            } catch (e: HttpError) {
+                lastCode = e.code
+            }
         }
-        return JsonParser.parseString(body).asJsonObject.obj("data")
+        throw IOException("Reddit не пустил без входа (ошибка $lastCode)")
     }
 
     private fun parse(data: JsonObject, q: SourceQuery): List<VideoItem> =
         data.arr("children")?.mapNotNull { child ->
             val d = child.asJsonObject.obj("data") ?: return@mapNotNull null
             val over18 = d.bool("over_18")
-            if (over18 && !q.adultEnabled) return@mapNotNull null
+            if (over18 != q.adultOnly) return@mapNotNull null
 
             val video = d.obj("secure_media")?.obj("reddit_video")
                 ?: d.obj("media")?.obj("reddit_video")
@@ -104,6 +112,8 @@ class RedditSource(private val http: OkHttpClient = Net.client) : VideoSource {
 
             val subreddit = d.str("subreddit")
             val author = d.str("author")?.takeIf { it != "[deleted]" }
+            val thumb = d.obj("preview")?.arr("images")?.firstOrNull()
+                ?.takeIf { it.isJsonObject }?.asJsonObject?.obj("source")?.str("url")
             VideoItem(
                 id = "reddit:${d.str("id") ?: return@mapNotNull null}",
                 source = id,
@@ -117,6 +127,7 @@ class RedditSource(private val http: OkHttpClient = Net.client) : VideoSource {
                 authorKey = author,
                 caption = d.str("title"),
                 score = d.int("ups"),
+                thumbUrl = thumb,
             )
         }.orEmpty()
 }

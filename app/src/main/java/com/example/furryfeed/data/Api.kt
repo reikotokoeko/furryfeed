@@ -2,75 +2,38 @@ package com.example.furryfeed.data
 
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import retrofit2.Retrofit
-import retrofit2.converter.gson.GsonConverterFactory
-import retrofit2.http.GET
-import retrofit2.http.Query
 import java.io.IOException
-
-// ---------- e621 ----------
-
-data class PostsResponse(val posts: List<Post> = emptyList())
-
-data class Post(
-    val id: Long,
-    val rating: String,
-    val file: PostFile,
-    val preview: PostPreview?,
-    val tags: PostTags,
-    val score: PostScore?,
-)
-
-data class PostFile(val ext: String?, val url: String?)
-data class PostPreview(val url: String?)
-data class PostScore(val total: Int = 0)
-
-data class PostTags(
-    val general: List<String> = emptyList(),
-    val species: List<String> = emptyList(),
-    val character: List<String> = emptyList(),
-    val artist: List<String> = emptyList(),
-    val meta: List<String> = emptyList(),
-) {
-    fun all(): List<String> = general + species + character + meta
-}
-
-interface E621Api {
-    @GET("posts.json")
-    suspend fun posts(
-        @Query("tags") tags: String,
-        @Query("limit") limit: Int = 40,
-        @Query("page") page: Int? = null,
-    ): PostsResponse
-}
-
-// ---------- общий HTTP-клиент ----------
+import java.util.concurrent.TimeUnit
 
 class HttpError(val code: Int) : IOException("HTTP $code")
 
 object Net {
-    // e621 и Reddit требуют осмысленный User-Agent, иначе блокируют запросы
+    // e621 требует осмысленный User-Agent, иначе блокирует запросы
     const val USER_AGENT = "FurryFeed/1.0 (personal use Android app)"
+
+    // Reddit отвечает 403 на нестандартные User-Agent, поэтому для него используем браузерный
+    const val BROWSER_USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) " +
+            "Chrome/124.0.0.0 Mobile Safari/537.36"
 
     val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            // Короткие таймауты, чтобы один медленный сайт не задерживал всю ленту
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(20, TimeUnit.SECONDS)
             .addInterceptor { chain ->
+                val request = chain.request()
                 chain.proceed(
-                    chain.request().newBuilder()
-                        .header("User-Agent", USER_AGENT)
-                        .build()
+                    if (request.header("User-Agent") == null) {
+                        request.newBuilder().header("User-Agent", USER_AGENT).build()
+                    } else {
+                        request
+                    }
                 )
             }
             .build()
     }
-
-    fun e621Api(): E621Api =
-        Retrofit.Builder()
-            .baseUrl("https://e621.net/")
-            .client(client)
-            .addConverterFactory(GsonConverterFactory.create())
-            .build()
-            .create(E621Api::class.java)
 }
 
 /** Выполняет запрос и возвращает тело ответа. Бросает [HttpError] при коде не 2xx. */

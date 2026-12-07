@@ -7,10 +7,14 @@ import com.example.furryfeed.data.sources.RedditSource
 import com.example.furryfeed.data.sources.TelegramSource
 import com.example.furryfeed.data.sources.XSource
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.launch
 
 data class LoadResult(val items: List<VideoItem>, val errors: List<String>)
+
+/** Ответ одного источника. Приходит сразу, как только этот источник справился. */
+data class SourceChunk(val items: List<VideoItem>, val error: String?)
 
 class FeedRepository {
 
@@ -31,35 +35,27 @@ class FeedRepository {
         !MinorFilter.blocked(item.tags, item.caption) && !MinorFilter.blockedByUser(item, blacklist)
 
     /**
-     * Грузит все включённые источники параллельно. Ошибка одного источника не ломает остальные:
-     * она возвращается в [LoadResult.errors], а лента собирается из того, что получилось.
+     * Грузит все включённые источники параллельно и отдаёт результат по мере готовности,
+     * поэтому первые видео появляются, не дожидаясь самого медленного сайта.
+     * Ошибка одного источника не ломает остальные.
      */
-    suspend fun load(
+    fun loadStream(
         q: SourceQuery,
         active: Set<String>,
         blacklist: Set<String>,
-    ): LoadResult = coroutineScope {
-        val jobs = sources.filter { it.id in active }.map { source ->
-            source to async {
+    ): Flow<SourceChunk> = channelFlow {
+        for (source in sources.filter { it.id in active }) {
+            launch {
                 try {
-                    Result.success(source.load(q))
+                    val items = source.load(q).filter { allowed(it, blacklist) }
+                    send(SourceChunk(items, null))
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Result.failure(e)
+                    send(SourceChunk(emptyList(), "${source.label}: ${friendlyError(e)}"))
                 }
             }
         }
-
-        val lists = mutableListOf<List<VideoItem>>()
-        val errors = mutableListOf<String>()
-        for ((source, job) in jobs) {
-            job.await().fold(
-                onSuccess = { items -> lists += items.filter { allowed(it, blacklist) } },
-                onFailure = { errors += "${source.label}: ${it.message ?: "ошибка"}" },
-            )
-        }
-        LoadResult(interleave(lists), errors)
     }
 
     /** Следующая порция видео одного автора из того источника, откуда он пришёл. */
@@ -69,24 +65,14 @@ class FeedRepository {
         blacklist: Set<String>,
     ): LoadResult {
         val source = sources.firstOrNull { it.id == author.source }
-            ?: return LoadResult(emptyList(), listOf("Источник ${author.sourceLabel} не найден"))
+            ?: return LoadResult(emptyList(), listOf("${author.sourceLabel}: источник не найден"))
         return try {
             val items = source.loadAuthor(author.key, q).filter { allowed(it, blacklist) }
             LoadResult(items, emptyList())
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            LoadResult(emptyList(), listOf("${source.label}: ${e.message ?: "ошибка"}"))
+            LoadResult(emptyList(), listOf("${source.label}: ${friendlyError(e)}"))
         }
-    }
-
-    /** Чередует видео из разных источников, чтобы лента была смешанной. */
-    private fun interleave(lists: List<List<VideoItem>>): List<VideoItem> {
-        val out = ArrayList<VideoItem>()
-        val longest = lists.maxOfOrNull { it.size } ?: 0
-        for (i in 0 until longest) {
-            for (list in lists) list.getOrNull(i)?.let { out += it }
-        }
-        return out
     }
 }

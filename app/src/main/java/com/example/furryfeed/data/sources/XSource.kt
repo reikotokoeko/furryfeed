@@ -74,7 +74,7 @@ class XSource(private val http: OkHttpClient = Net.client) : VideoSource {
             append("https://api.twitter.com/2/tweets/search/recent?max_results=50")
             append("&query=").append(urlEncode(query))
             append("&expansions=attachments.media_keys,author_id")
-            append("&media.fields=type,variants")
+            append("&media.fields=type,variants,preview_image_url")
             append("&tweet.fields=possibly_sensitive,public_metrics,text")
             append("&user.fields=username")
             nextToken?.let { append("&next_token=").append(urlEncode(it)) }
@@ -96,7 +96,7 @@ class XSource(private val http: OkHttpClient = Net.client) : VideoSource {
         val items = root.arr("data")?.mapNotNull { element ->
             val tweet = element.asJsonObject
             val sensitive = tweet.bool("possibly_sensitive")
-            if (sensitive && !q.adultEnabled) return@mapNotNull null
+            if (sensitive != q.adultOnly) return@mapNotNull null
 
             val keys = tweet.obj("attachments")?.arr("media_keys")?.map { it.asString }.orEmpty()
             val video = keys.mapNotNull { media[it] }
@@ -125,6 +125,7 @@ class XSource(private val http: OkHttpClient = Net.client) : VideoSource {
                 authorKey = username,
                 caption = text.ifBlank { null },
                 score = tweet.obj("public_metrics")?.int("like_count") ?: 0,
+                thumbUrl = video.str("preview_image_url"),
             )
         }.orEmpty()
 

@@ -33,6 +33,7 @@ class MastodonSource(private val http: OkHttpClient = Net.client) : VideoSource 
     private val cursors = HashMap<String, String>()
     private val finished = HashSet<String>()
     private val accountIds = HashMap<String, String>()
+    private val adultTags = setOf("nsfw", "yiff", "porn", "lewd", "explicit", "18plus", "adult", "r18")
     private var authorCursor: String? = null
     private var authorFinished = false
 
@@ -132,8 +133,10 @@ class MastodonSource(private val http: OkHttpClient = Net.client) : VideoSource 
             ?: return null
         val url = media.str("url") ?: return null
 
-        val sensitive = s.bool("sensitive")
-        if (sensitive && !q.adultEnabled) return null
+        val tags = s.arr("tags")?.mapNotNull { it.asJsonObject.str("name") }.orEmpty().take(8)
+        // Пост с пометкой «чувствительное» или с откровенным хэштегом считаем 18+
+        val adult = s.bool("sensitive") || tags.any { it.lowercase() in adultTags }
+        if (adult != q.adultOnly) return null
 
         val uid = s.str("uri") ?: s.str("id") ?: return null
         val account = s.obj("account")
@@ -143,7 +146,6 @@ class MastodonSource(private val http: OkHttpClient = Net.client) : VideoSource 
             ?: account?.str("acct")?.substringBefore('@')
 
         val text = stripHtml(s.str("content"))
-        val tags = s.arr("tags")?.mapNotNull { it.asJsonObject.str("name") }.orEmpty().take(8)
 
         return VideoItem(
             id = "mastodon:$uid",
@@ -152,12 +154,13 @@ class MastodonSource(private val http: OkHttpClient = Net.client) : VideoSource 
             playUrl = url,
             downloadUrl = url,
             postUrl = s.str("url"),
-            rating = if (sensitive) "e" else "s",
+            rating = if (adult) "e" else "s",
             tags = tags,
             author = accountUser?.let { "@$it@$accountHost" },
             authorKey = accountUser?.let { "$accountHost|$it" },
             caption = text.ifBlank { null },
             score = s.int("favourites_count"),
+            thumbUrl = media.str("preview_url"),
         )
     }
 }

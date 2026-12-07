@@ -33,6 +33,7 @@ class TelegramSource(private val http: OkHttpClient = Net.client) : VideoSource 
     private val videoRe = Regex("<video[^>]*?src=\"([^\"]+)\"")
     private val textRe = Regex("tgme_widget_message_text[^>]*>(.*?)</div>", RegexOption.DOT_MATCHES_ALL)
     private val hashtag = Regex("#[\\p{L}\\p{N}_]+")
+    private val thumbRe = Regex("background-image:url\\('([^']+)'\\)")
 
     override fun reset() {
         oldest.clear()
@@ -53,7 +54,7 @@ class TelegramSource(private val http: OkHttpClient = Net.client) : VideoSource 
             .distinct()
 
     override suspend fun load(q: SourceQuery): List<VideoItem> = withContext(Dispatchers.IO) {
-        if (!q.adultEnabled) return@withContext emptyList()
+        if (!q.adultOnly) return@withContext emptyList()
         val channels = cleanChannels(q.config.telegramChannels)
         if (channels.isEmpty()) return@withContext emptyList()
 
@@ -93,7 +94,7 @@ class TelegramSource(private val http: OkHttpClient = Net.client) : VideoSource 
 
     override suspend fun loadAuthor(authorKey: String, q: SourceQuery): List<VideoItem> =
         withContext(Dispatchers.IO) {
-            if (!q.adultEnabled || authorFinished) return@withContext emptyList()
+            if (!q.adultOnly || authorFinished) return@withContext emptyList()
             val out = ArrayList<VideoItem>()
             var pages = 0
             while (pages < 3 && out.size < 5 && !authorFinished) {
@@ -137,6 +138,7 @@ class TelegramSource(private val http: OkHttpClient = Net.client) : VideoSource 
                     author = "@$channel",
                     authorKey = channel,
                     caption = text.ifBlank { null },
+                    thumbUrl = thumbRe.find(block)?.groupValues?.get(1)?.replace("&amp;", "&"),
                 )
             )
         }
