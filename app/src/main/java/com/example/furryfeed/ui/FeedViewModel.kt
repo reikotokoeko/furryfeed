@@ -191,7 +191,7 @@ class FeedViewModel(app: Application) : AndroidViewModel(app) {
         val myGeneration = generation
         loadJob = viewModelScope.launch {
             val s = _state.value
-            val search = if (s.tab == Tab.FEMBOY) "femboy ${s.search}".trim() else s.search
+            val search = if (s.tab == Tab.FEMBOY) "femboy furry ${s.search}".trim() else s.search
             val query = SourceQuery(search, s.adultOnly, s.mode, s.config)
             val errors = ArrayList<String>()
 

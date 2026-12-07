@@ -12,6 +12,7 @@ import com.example.furryfeed.data.int
 import com.example.furryfeed.data.obj
 import com.example.furryfeed.data.parseJson
 import com.example.furryfeed.data.str
+import com.example.furryfeed.data.tagSearch
 import com.example.furryfeed.data.urlEncode
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
@@ -47,7 +48,7 @@ class E621Source(private val http: OkHttpClient = Net.client) : VideoSource {
             ContentMode.DRAWN -> "-fursuit"
             ContentMode.ALL -> ""
         }
-        return fetch("order:random animated $rating $modeTags ${q.search}", q, null)
+        return fetch("order:random animated $rating $modeTags ${q.tagSearch()}", q, null)
     }
 
     override suspend fun loadAuthor(authorKey: String, q: SourceQuery): List<VideoItem> {

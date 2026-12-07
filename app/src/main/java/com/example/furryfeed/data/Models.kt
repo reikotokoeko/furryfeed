@@ -65,6 +65,18 @@ data class SourceQuery(
     val config: SourceConfig,
 )
 
+/** Поиск для сайтов, где и так одни фурри: слово «furry» там лишнее и сужает выдачу. */
+fun SourceQuery.tagSearch(): String =
+    search.split(Regex("\\s+")).filter { it.isNotBlank() && !it.equals("furry", true) }.joinToString(" ")
+
+private val furryWords = listOf("furry", "fursuit", "anthro", "yiff", "fur", "kemono", "protogen", "wolf", "fox", "cat", "dragon")
+
+/** Для общих сайтов: относится ли пост к фурри (по тегам и подписи). */
+fun looksFurry(tags: List<String>, text: String?): Boolean {
+    val hay = (tags.joinToString(" ") + " " + (text ?: "")).lowercase()
+    return furryWords.any { hay.contains(it) }
+}
+
 interface VideoSource {
     val id: String
     val label: String

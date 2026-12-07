@@ -8,6 +8,7 @@ import com.example.furryfeed.data.arr
 import com.example.furryfeed.data.bool
 import com.example.furryfeed.data.fetchBody
 import com.example.furryfeed.data.int
+import com.example.furryfeed.data.looksFurry
 import com.example.furryfeed.data.obj
 import com.example.furryfeed.data.parseJson
 import com.example.furryfeed.data.requireObject
@@ -59,6 +60,7 @@ class LemmySource(private val http: OkHttpClient = Net.client) : VideoSource {
         val post = pv.obj("post") ?: return null
         if (post.bool("nsfw") != q.adultOnly) return null
         val url = post.str("url")?.takeIf { videoExt.containsMatchIn(it) } ?: post.str("embed_video_url") ?: return null
+        if (q.search.contains("femboy", true) && !looksFurry(listOfNotNull(pv.obj("community")?.str("name")), post.str("name"))) return null
         val creator = pv.obj("creator")
         val name = creator?.str("name")
         val actor = creator?.str("actor_id")?.let { runCatching { java.net.URI(it).host }.getOrNull() } ?: host

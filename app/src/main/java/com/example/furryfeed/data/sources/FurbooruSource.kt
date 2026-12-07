@@ -12,6 +12,7 @@ import com.example.furryfeed.data.obj
 import com.example.furryfeed.data.parseJson
 import com.example.furryfeed.data.requireObject
 import com.example.furryfeed.data.str
+import com.example.furryfeed.data.tagSearch
 import com.example.furryfeed.data.urlEncode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -39,7 +40,7 @@ class FurbooruSource(private val http: OkHttpClient = Net.client) : VideoSource 
             ContentMode.ALL -> ""
         }
         val page = (1..40).random()
-        return fetch(listOf("webm", rating(q), mode, q.search.trim()), q, page, random = true)
+        return fetch(listOf("webm", rating(q), mode, q.tagSearch()), q, page, random = true)
     }
 
     override suspend fun loadAuthor(authorKey: String, q: SourceQuery): List<VideoItem> {

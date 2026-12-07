@@ -8,6 +8,7 @@ import com.example.furryfeed.data.arr
 import com.example.furryfeed.data.bool
 import com.example.furryfeed.data.fetchBody
 import com.example.furryfeed.data.int
+import com.example.furryfeed.data.looksFurry
 import com.example.furryfeed.data.obj
 import com.example.furryfeed.data.parseJson
 import com.example.furryfeed.data.requireArray
@@ -61,7 +62,8 @@ class MastodonSource(private val http: OkHttpClient = Net.client) : VideoSource 
         val hosts = cleanHosts(q.config.mastodonInstances)
         if (hosts.isEmpty()) return@withContext emptyList()
 
-        val typedTag = q.search.split(Regex("\\s+"))
+        val femboy = q.search.contains("femboy", true)
+        val typedTag = if (femboy) "femboy" else q.search.split(Regex("\\s+"))
             .firstOrNull { it.isNotBlank() }
             ?.removePrefix("#")
             ?.filter { it.isLetterOrDigit() || it == '_' }
@@ -150,6 +152,8 @@ class MastodonSource(private val http: OkHttpClient = Net.client) : VideoSource 
             ?: account?.str("acct")?.substringBefore('@')
 
         val text = stripHtml(s.str("content"))
+        // В запросе «фембой» общий хэштег полон нефурри, оставляем только с фурри-признаками
+        if (q.search.contains("femboy", true) && !looksFurry(tags, text)) return null
 
         return VideoItem(
             id = "mastodon:$uid",
