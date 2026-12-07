@@ -60,7 +60,7 @@ class FeedRepository {
                     send(SourceChunk(items, null))
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     if (source.id == "reddit" && e.message?.contains("403") == true) {
                         // Reddit не пускает без входа: тихо отключаем до перезапуска
                         blocked.add(source.id)
@@ -86,7 +86,7 @@ class FeedRepository {
             LoadResult(items, emptyList())
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             LoadResult(emptyList(), listOf("${source.label}: ${friendlyError(e)}"))
         }
     }

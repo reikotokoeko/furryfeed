@@ -1,6 +1,14 @@
 package com.example.furryfeed
 
 import android.os.Bundle
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import java.io.File
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -31,11 +39,35 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Если приложение вылетит, причина сохранится в файл и покажется при следующем запуске
+        val crashFile = File(filesDir, "crash.txt")
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching { crashFile.writeText(android.util.Log.getStackTraceString(error).take(3000)) }
+            previous?.uncaughtException(thread, error)
+        }
+        val lastCrash = runCatching { crashFile.takeIf { it.exists() }?.readText() }.getOrNull()
         enableEdgeToEdge()
         setContent {
             FurryFeedTheme {
                 Box(Modifier.fillMaxSize().background(FurColors.Bg)) {
                     FeedScreen(viewModel)
+                }
+                var crash by remember { mutableStateOf(lastCrash) }
+                crash?.let { text ->
+                    AlertDialog(
+                        onDismissRequest = { crash = null; crashFile.delete() },
+                        containerColor = FurColors.Surface,
+                        titleContentColor = FurColors.Cream,
+                        textContentColor = FurColors.Cream,
+                        title = { Text("Прошлый запуск вылетел") },
+                        text = { Text(text.take(900), fontSize = androidx.compose.ui.unit.TextUnit(11f, androidx.compose.ui.unit.TextUnitType.Sp)) },
+                        confirmButton = {
+                            TextButton(onClick = { crash = null; crashFile.delete() }) {
+                                Text("Понятно", color = FurColors.Orange)
+                            }
+                        },
+                    )
                 }
             }
         }
