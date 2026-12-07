@@ -10,7 +10,10 @@ import com.example.furryfeed.data.FeedRepository
 import com.example.furryfeed.data.SourceConfig
 import com.example.furryfeed.data.SourceQuery
 import com.example.furryfeed.data.VideoItem
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
+import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,6 +60,11 @@ class FeedViewModel(app: Application) : AndroidViewModel(app) {
     val state: StateFlow<FeedState> = _state.asStateFlow()
 
     private val seen = HashSet<String>()
+    private val historyFile = File(app.filesDir, "watched.txt")
+    // Уже просмотренные видео: при новом запуске показываем только свежие
+    private val watched = LinkedHashSet<String>().apply {
+        runCatching { if (historyFile.exists()) addAll(historyFile.readLines().filter { it.isNotBlank() }) }
+    }
     private var generation = 0
     private var loadJob: Job? = null
     private var savedFeed: SavedFeed? = null
@@ -84,7 +92,7 @@ class FeedViewModel(app: Application) : AndroidViewModel(app) {
             config = SourceConfig(
                 redditSubs = prefs.getString("reddit_subs", "furry") ?: "furry",
                 redditSubsLive = prefs.getString("reddit_subs_live", "fursuit") ?: "fursuit",
-                mastodonInstances = prefs.getString("mastodon", "mastodon.social") ?: "mastodon.social",
+                mastodonInstances = prefs.getString("mastodon", null)?.takeIf { it != "mastodon.social" } ?: SourceConfig().mastodonInstances,
                 telegramChannels = prefs.getString("telegram", "") ?: "",
                 bskyHandle = prefs.getString("bsky_handle", "") ?: "",
                 bskyPassword = prefs.getString("bsky_pass", "") ?: "",
@@ -99,6 +107,33 @@ class FeedViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onPageSettled(page: Int) {
         viewedPage = page
+        val item = _state.value.items.getOrNull(page) ?: return
+        if (watched.add(item.id)) {
+            if (watched.size > 4000) {
+                val keep = watched.toList().takeLast(3000)
+                watched.clear()
+                watched.addAll(keep)
+                saveHistory(rewrite = true)
+            } else {
+                saveHistory(rewrite = false, last = item.id)
+            }
+        }
+    }
+
+    private fun saveHistory(rewrite: Boolean, last: String? = null) {
+        val snapshot = if (rewrite) watched.joinToString("\n", postfix = "\n") else null
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                if (snapshot != null) historyFile.writeText(snapshot) else historyFile.appendText(last + "\n")
+            }
+        }
+    }
+
+    /** Забывает просмотренное, чтобы старые видео могли появиться снова. */
+    fun clearHistory() {
+        watched.clear()
+        runCatching { historyFile.delete() }
+        refresh()
     }
 
     fun refresh() {
@@ -142,10 +177,13 @@ class FeedViewModel(app: Application) : AndroidViewModel(app) {
             val query = SourceQuery(s.search, s.adultOnly, s.mode, s.config)
             val errors = ArrayList<String>()
 
+            var added = 0
             fun accept(items: List<VideoItem>) {
                 if (myGeneration != generation) return
-                val fresh = items.filter { seen.add(it.id) }
+                val inAuthor = s.author != null
+                val fresh = items.filter { (inAuthor || it.id !in watched) && seen.add(it.id) }.shuffled()
                 if (fresh.isNotEmpty()) {
+                    added += fresh.size
                     _state.update { it.copy(items = mergeIntoTail(it.items, fresh)) }
                 }
             }
@@ -157,10 +195,16 @@ class FeedViewModel(app: Application) : AndroidViewModel(app) {
                 accept(result.items)
             } else {
                 val active = s.activeFilter?.let { setOf(it) } ?: s.enabledSources
-                repo.loadStream(query, active, s.blacklist).collect { chunk ->
-                    chunk.error?.let { errors.add(it) }
-                    accept(chunk.items)
-                }
+                var round = 0
+                // Если всё пришедшее уже смотрели, берём следующую порцию сами
+                do {
+                    round++
+                    errors.clear()
+                    repo.loadStream(query, active, s.blacklist).collect { chunk ->
+                        chunk.error?.let { errors.add(it) }
+                        accept(chunk.items)
+                    }
+                } while (added == 0 && errors.isEmpty() && round < 4 && myGeneration == generation)
             }
             if (myGeneration == generation) {
                 _state.update { it.copy(errors = errors, loading = false) }

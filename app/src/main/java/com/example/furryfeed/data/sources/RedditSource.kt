@@ -11,6 +11,8 @@ import com.example.furryfeed.data.bool
 import com.example.furryfeed.data.fetchBody
 import com.example.furryfeed.data.int
 import com.example.furryfeed.data.obj
+import com.example.furryfeed.data.parseJson
+import com.example.furryfeed.data.requireObject
 import com.example.furryfeed.data.str
 import com.example.furryfeed.data.urlEncode
 import com.google.gson.JsonObject
@@ -86,7 +88,7 @@ class RedditSource(private val http: OkHttpClient = Net.client) : VideoSource {
                     .header("Accept", "application/json")
                     .build()
                 val body = http.fetchBody(request)
-                return JsonParser.parseString(body).asJsonObject.obj("data")
+                return parseJson(body).requireObject().obj("data")
             } catch (e: HttpError) {
                 lastCode = e.code
             }

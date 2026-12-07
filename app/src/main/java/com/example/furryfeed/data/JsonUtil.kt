@@ -1,7 +1,11 @@
 package com.example.furryfeed.data
 
 import com.google.gson.JsonArray
+import com.google.gson.JsonElement
 import com.google.gson.JsonObject
+import com.google.gson.JsonParseException
+import com.google.gson.JsonParser
+import java.io.IOException
 import java.net.URLEncoder
 
 fun JsonObject.str(name: String): String? =
@@ -20,6 +24,22 @@ fun JsonObject.int(name: String): Int =
     get(name)?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
 
 fun urlEncode(value: String): String = URLEncoder.encode(value, "UTF-8")
+
+private fun snippet(text: String): String = text.trim().replace(Regex("\\s+"), " ").take(80)
+
+/** Разбирает JSON; если сайт вернул не JSON (заглушку, страницу блокировки), показывает начало ответа. */
+fun parseJson(body: String): JsonElement =
+    try {
+        JsonParser.parseString(body)
+    } catch (e: JsonParseException) {
+        throw IOException("ответ не JSON: ${snippet(body)}")
+    }
+
+fun JsonElement.requireObject(): JsonObject =
+    if (isJsonObject) asJsonObject else throw IOException("неожиданный ответ: ${snippet(toString())}")
+
+fun JsonElement.requireArray(): JsonArray =
+    if (isJsonArray) asJsonArray else throw IOException("неожиданный ответ: ${snippet(toString())}")
 
 /** Короткое понятное описание ошибки вместо технических сообщений. */
 fun friendlyError(e: Throwable): String = when (e) {

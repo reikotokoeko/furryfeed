@@ -9,6 +9,9 @@ import com.example.furryfeed.data.bool
 import com.example.furryfeed.data.fetchBody
 import com.example.furryfeed.data.int
 import com.example.furryfeed.data.obj
+import com.example.furryfeed.data.parseJson
+import com.example.furryfeed.data.requireArray
+import com.example.furryfeed.data.requireObject
 import com.example.furryfeed.data.str
 import com.example.furryfeed.data.stripHtml
 import com.example.furryfeed.data.urlEncode
@@ -63,7 +66,8 @@ class MastodonSource(private val http: OkHttpClient = Net.client) : VideoSource 
             ?.removePrefix("#")
             ?.filter { it.isLetterOrDigit() || it == '_' }
             ?.takeIf { it.isNotEmpty() }
-        val tag = typedTag ?: q.mode.hashtag
+        // На вкладке 18+ безопасные хэштеги почти пусты, поэтому берём тот, под которым выкладывают откровенное
+        val tag = typedTag ?: if (q.adultOnly) "yiff" else q.mode.hashtag
 
         val out = ArrayList<VideoItem>()
         var succeeded = false
@@ -80,7 +84,7 @@ class MastodonSource(private val http: OkHttpClient = Net.client) : VideoSource 
                     cursors[host]?.let { append("&max_id=").append(urlEncode(it)) }
                 }
                 val body = http.fetchBody(Request.Builder().url(url).build())
-                val statuses = JsonParser.parseString(body).asJsonArray
+                val statuses = parseJson(body).requireArray()
                 succeeded = true
                 if (statuses.size() == 0) {
                     finished.add(host)
@@ -110,7 +114,7 @@ class MastodonSource(private val http: OkHttpClient = Net.client) : VideoSource 
                 val lookup = http.fetchBody(
                     Request.Builder().url("https://$host/api/v1/accounts/lookup?acct=${urlEncode(user)}").build()
                 )
-                JsonParser.parseString(lookup).asJsonObject.str("id") ?: throw IOException("автор не найден")
+                parseJson(lookup).requireObject().str("id") ?: throw IOException("автор не найден")
             }
 
             val url = buildString {
@@ -118,7 +122,7 @@ class MastodonSource(private val http: OkHttpClient = Net.client) : VideoSource 
                 authorCursor?.let { append("&max_id=").append(urlEncode(it)) }
             }
             val body = http.fetchBody(Request.Builder().url(url).build())
-            val statuses = JsonParser.parseString(body).asJsonArray
+            val statuses = parseJson(body).requireArray()
             if (statuses.size() == 0) {
                 authorFinished = true
                 return@withContext emptyList()

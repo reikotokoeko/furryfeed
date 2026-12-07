@@ -102,6 +102,7 @@ import com.example.furryfeed.data.ContentMode
 import com.example.furryfeed.data.Downloader
 import com.example.furryfeed.data.SourceConfig
 import com.example.furryfeed.data.VideoItem
+import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.abs
 
 private val ScrimDark = Color(0xF2100C1A)
@@ -114,6 +115,7 @@ private fun sourceColor(id: String): Color = when (id) {
     "mastodon" -> Color(0xFF6364FF)
     "telegram" -> Color(0xFF2AABEE)
     "x" -> Color(0xFF8899A6)
+    "peertube" -> Color(0xFFF1680D)
     else -> FurColors.Violet
 }
 
@@ -215,14 +217,15 @@ fun FeedScreen(vm: FeedViewModel) {
     // а при догрузке новых видео эффект не перезапускается
     LaunchedEffect(pagerState, state.feedVersion, state.items.isNotEmpty()) {
         pool.reset()
-        snapshotFlow { pagerState.settledPage }.collect { page ->
+        snapshotFlow { pagerState.settledPage }.collectLatest { page ->
             val list = currentItems
             vm.onPageSettled(page)
-            // Соседние видео грузятся заранее и ждут на паузе, текущее запускается
-            pool.prepare(page - 1, list.getOrNull(page - 1), false)
-            pool.prepare(page + 1, list.getOrNull(page + 1), false)
+            // Сначала грузится только текущее видео, и лишь когда оно готово, следующее.
+            // Так на медленной сети соседи не отбирают скорость у того, что смотрим.
             pool.prepare(page, list.getOrNull(page), true)
             if (list.isNotEmpty() && page >= list.size - 5) vm.loadMore()
+            pool.awaitReady(page, 12_000)
+            pool.prepare(page + 1, currentItems.getOrNull(page + 1), false)
         }
     }
 
@@ -230,7 +233,6 @@ fun FeedScreen(vm: FeedViewModel) {
     LaunchedEffect(state.items.size) {
         val page = pagerState.settledPage
         val list = currentItems
-        pool.prepare(page + 1, list.getOrNull(page + 1), false)
         if (list.isNotEmpty() && page >= list.size - 5) vm.loadMore()
     }
 
@@ -551,6 +553,7 @@ fun FeedScreen(vm: FeedViewModel) {
             state = state,
             allSources = vm.allSources,
             onApply = vm::applySettings,
+            onClearHistory = vm::clearHistory,
             onDismiss = { showSettings = false },
         )
     }
@@ -745,8 +748,13 @@ private fun SettingsDialog(
     state: FeedState,
     allSources: List<Pair<String, String>>,
     onApply: (String, String, SourceConfig, Set<String>) -> Unit,
+    onClearHistory: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val version = remember {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?"
+    }
     var search by remember { mutableStateOf(state.search) }
     var blacklist by remember { mutableStateOf(state.blacklist.joinToString(" ")) }
     var redditSubs by remember { mutableStateOf(state.config.redditSubs) }
@@ -815,12 +823,16 @@ private fun SettingsDialog(
                 )
 
                 SectionTitle("Лента")
+                TextButton(onClick = { onClearHistory(); onDismiss() }) {
+                    Text("Забыть просмотренное", color = FurColors.Orange)
+                }
                 Field("Теги для поиска (через пробел)", search, { search = it })
                 Field("Чёрный список", blacklist, { blacklist = it })
                 Text(
                     "Материалы с несовершеннолетними персонажами блокируются всегда.",
                     style = MaterialTheme.typography.bodySmall,
                 )
+                Text("Версия: $version", style = MaterialTheme.typography.bodySmall)
             }
         },
         confirmButton = {

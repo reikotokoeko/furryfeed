@@ -11,8 +11,19 @@ android {
         applicationId = "com.example.furryfeed"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        val build = (project.findProperty("buildNumber") as String?)?.toIntOrNull() ?: 1
+        versionCode = build
+        versionName = "build-$build"
+    }
+
+    signingConfigs {
+        // Один и тот же ключ для всех сборок: новая версия ставится поверх старой
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {

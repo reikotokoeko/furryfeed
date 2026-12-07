@@ -3,7 +3,10 @@ package com.example.furryfeed.ui
 import android.content.Context
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import com.example.furryfeed.data.VideoItem
 
 /**
@@ -15,10 +18,21 @@ class PlayerPool(context: Context) {
     private val size = 3
 
     private val players: List<ExoPlayer> = List(size) {
-        ExoPlayer.Builder(context).build().apply {
-            repeatMode = Player.REPEAT_MODE_ONE
-            playWhenReady = false
-        }
+        ExoPlayer.Builder(context)
+            // Маленький буфер: меньше памяти и трафика, соседние видео не отнимают скорость у текущего
+            .setLoadControl(
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(2000, 12000, 500, 1000)
+                    .build()
+            )
+            .build().apply {
+                repeatMode = Player.REPEAT_MODE_ONE
+                playWhenReady = false
+                // Экран телефона не показывает больше, а декодировать 1080p тяжело
+                trackSelectionParameters = trackSelectionParameters.buildUpon()
+                    .setMaxVideoSize(720, 1280)
+                    .build()
+            }
     }
 
     // Какое видео сейчас загружено в каждый из плееров
@@ -53,6 +67,31 @@ class PlayerPool(context: Context) {
         }
         if (play && wasLoaded) player.seekTo(0)
         player.playWhenReady = play
+    }
+
+    /** Ждёт, пока видео страницы начнёт играть, но не дольше [timeoutMs]. */
+    suspend fun awaitReady(page: Int, timeoutMs: Long) {
+        val player = players[slot(page)]
+        if (player.playbackState == Player.STATE_READY) return
+        withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine<Unit> { cont ->
+                val listener = object : Player.Listener {
+                    override fun onPlaybackStateChanged(state: Int) {
+                        if (state == Player.STATE_READY || state == Player.STATE_ENDED) {
+                            player.removeListener(this)
+                            if (cont.isActive) cont.resumeWith(Result.success(Unit))
+                        }
+                    }
+
+                    override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                        player.removeListener(this)
+                        if (cont.isActive) cont.resumeWith(Result.success(Unit))
+                    }
+                }
+                player.addListener(listener)
+                cont.invokeOnCancellation { player.removeListener(listener) }
+            }
+        }
     }
 
     fun setPlaying(page: Int, playing: Boolean) {

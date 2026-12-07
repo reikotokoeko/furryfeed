@@ -50,7 +50,7 @@ data class AuthorRef(
 data class SourceConfig(
     val redditSubs: String = "furry",
     val redditSubsLive: String = "fursuit",
-    val mastodonInstances: String = "mastodon.social",
+    val mastodonInstances: String = "mastodon.social pawb.fun meow.social",
     val telegramChannels: String = "",
     val bskyHandle: String = "",
     val bskyPassword: String = "",

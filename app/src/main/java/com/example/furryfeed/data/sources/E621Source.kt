@@ -10,11 +10,11 @@ import com.example.furryfeed.data.arr
 import com.example.furryfeed.data.fetchBody
 import com.example.furryfeed.data.int
 import com.example.furryfeed.data.obj
+import com.example.furryfeed.data.parseJson
 import com.example.furryfeed.data.str
 import com.example.furryfeed.data.urlEncode
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
-import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -63,12 +63,26 @@ class E621Source(private val http: OkHttpClient = Net.client) : VideoSource {
             // Тегов в запросе мало специально: у e621 есть лимит на поиск без аккаунта.
             // Остальное отсеивает локальный фильтр.
             val query = "$base -young -cub".replace(Regex("\\s+"), " ").trim()
-            val url = buildString {
-                append("https://e621.net/posts.json?limit=40&tags=").append(urlEncode(query))
+            val path = buildString {
+                append("/posts.json?limit=40&tags=").append(urlEncode(query))
                 if (page != null) append("&page=").append(page)
             }
-            val root = JsonParser.parseString(http.fetchBody(Request.Builder().url(url).build()))
 
+            // e926 это безопасная половина того же сайта, пригодится, если основной адрес не отвечает
+            val hosts = if (q.adultOnly) listOf("e621.net") else listOf("e621.net", "e926.net")
+            var failure: IOException? = null
+            var body: String? = null
+            for (host in hosts) {
+                try {
+                    body = http.fetchBody(Request.Builder().url("https://$host$path").build())
+                    break
+                } catch (e: IOException) {
+                    failure = e
+                }
+            }
+            if (body == null) throw failure ?: IOException("нет ответа")
+
+            val root = parseJson(body)
             // Ответ бывает объектом {"posts": [...]}, пустым массивом или объектом с ошибкой
             val posts: JsonArray = when {
                 root.isJsonObject -> {
@@ -88,20 +102,24 @@ class E621Source(private val http: OkHttpClient = Net.client) : VideoSource {
     private fun JsonObject?.names(key: String): List<String> =
         this?.arr(key)?.mapNotNull { runCatching { it.asString }.getOrNull() }.orEmpty()
 
-    /** Лёгкая версия видео (480p или 720p) грузится и декодируется намного быстрее оригинала. */
-    private fun lightUrl(alternates: JsonObject?): String? {
-        if (alternates == null) return null
+    /**
+     * Лёгкая версия видео грузится и декодируется намного быстрее оригинала.
+     * Берём 480p или 720p из sample.alternates.samples, иначе mp4-версию оригинала.
+     */
+    private fun lightUrl(sample: JsonObject?): String? {
+        val alternates = sample?.obj("alternates") ?: return null
+        val samples = alternates.obj("samples")
         for (key in listOf("480p", "720p")) {
-            val urls = alternates.obj(key).names("urls")
-            val pick = urls.firstOrNull { it.endsWith(".mp4") } ?: urls.firstOrNull()
-            if (pick != null) return pick
+            val url = samples?.obj(key)?.str("url")
+            if (!url.isNullOrEmpty()) return url
         }
-        return null
+        return alternates.obj("variants")?.obj("mp4")?.str("url")?.takeIf { it.isNotEmpty() }
     }
 
     private fun parse(post: JsonObject, q: SourceQuery): VideoItem? {
         val file = post.obj("file") ?: return null
         val ext = file.str("ext")?.lowercase()
+        // Для части постов без аккаунта ссылка скрыта и равна null
         val original = file.str("url") ?: return null
         if (ext != "webm" && ext != "mp4") return null
 
@@ -118,7 +136,7 @@ class E621Source(private val http: OkHttpClient = Net.client) : VideoSource {
 
         val postId = post.str("id") ?: return null
         val artist = artists.firstOrNull { it !in ignoredArtists }
-        val light = lightUrl(post.obj("sample")?.obj("alternates"))
+        val light = lightUrl(post.obj("sample"))
 
         return VideoItem(
             id = "e621:$postId",
